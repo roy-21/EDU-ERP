@@ -1,7 +1,6 @@
+import { Suspense } from "react";
+import AttendanceAhead from "./AttendanceAhead";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
-
-export default function AttendancePredictionPage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.attendancePrediction} />;
+export default function Page() {
+  return <Suspense fallback={null}><AttendanceAhead /></Suspense>;
 }

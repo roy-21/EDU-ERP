@@ -2,6 +2,7 @@
 
 import { useCallback, useState } from "react";
 import { hrApi } from "@/lib/operationsApi";
+import { MyAttendance, MyReviews } from "./WorkSections";
 import QuickForm, { label } from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, SystemShell, friendlyError, linkButton, money, primaryButton, useData } from "@/components/erp/ui";
 
@@ -29,7 +30,7 @@ export default function MyHrPage() {
   };
 
   return (
-    <SystemShell title="My Leave & Payslips" subtitle={me ? `${me.employee.fullName} · ${me.employee.employeeNo}` : "Your own leave balance, requests and payslips."}
+    <SystemShell title="My Work, Leave & Payslips" subtitle={me ? `${me.employee.fullName} · ${me.employee.employeeNo}` : "Your own leave balance, requests and payslips."}
       actions={me && types.length > 0 && <button onClick={() => setApplying(true)} className={primaryButton}>Apply for Leave</button>}>
       <ErrorBanner message={error || actionError} onDismiss={actionError ? () => setActionError("") : undefined} />
       {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700">{notice}</p>}
@@ -45,6 +46,7 @@ export default function MyHrPage() {
               </div>
             ))}
           </div>
+          <MyAttendance />
           <section className="rounded-xl border border-slate-200 bg-white">
             <h2 className="border-b border-slate-200 p-4 font-semibold text-slate-800">My requests</h2>
             <DataTable columns={["Type", "From", "To", "Days", "Reason", "Status", ""]} hasRows={me.requests.length > 0} emptyMessage="No leave requests yet." minWidth="min-w-[640px]">
@@ -63,7 +65,7 @@ export default function MyHrPage() {
           </section>
           <section className="rounded-xl border border-slate-200 bg-white">
             <h2 className="border-b border-slate-200 p-4 font-semibold text-slate-800">My payslips</h2>
-            <DataTable columns={["Month", "Basic", "Allowances", "Deductions", "Unpaid leave", "Net pay", "Status"]} hasRows={me.payslips.length > 0} emptyMessage="No approved payslips yet." minWidth="min-w-[640px]">
+            <DataTable columns={["Month", "Basic", "Allowances", "Deductions", "Unpaid leave", "Absent", "Net pay", "Status"]} hasRows={me.payslips.length > 0} emptyMessage="No approved payslips yet." minWidth="min-w-[640px]">
               {me.payslips.map((slip) => (
                 <tr key={slip.id} className="border-b border-slate-100">
                   <td className="px-4 py-3 font-medium">{slip.month}</td>
@@ -71,6 +73,7 @@ export default function MyHrPage() {
                   <td className="px-4 py-3">{money(slip.allowances)}</td>
                   <td className="px-4 py-3">{money(slip.deductions)}</td>
                   <td className="px-4 py-3">{slip.unpaidLeaveDays ? `${slip.unpaidLeaveDays}d · ${money(slip.leaveDeduction)}` : "—"}</td>
+                  <td className="px-4 py-3">{slip.absentDays ? `${slip.absentDays}d · ${money(slip.absenceDeduction)}` : "—"}</td>
                   <td className="px-4 py-3 font-semibold">{money(slip.netPay)}</td>
                   <td className="px-4 py-3">{label(slip.runStatus)}</td>
                 </tr>
@@ -79,6 +82,7 @@ export default function MyHrPage() {
           </section>
         </>
       )}
+      <MyReviews />
       {applying && (
         <QuickForm title="Apply for Leave" submitLabel="Send Request" onClose={() => setApplying(false)}
           fields={[

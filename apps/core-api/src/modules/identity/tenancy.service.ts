@@ -1,3 +1,4 @@
+import { TENANT_TYPE_IDS, TENANT_TYPES } from "./tenant-types";
 import { postgresService } from "../../database/postgres";
 import { HostelError, newId, toIso, toMoney } from "../hostel/hostel.common";
 import { CORE_MODULES, MODULES } from "./identity.catalog";
@@ -15,7 +16,6 @@ const text = (value: unknown, label: string, max: number, required = false): str
   return result;
 };
 
-const TENANT_TYPES = ["University", "College", "School", "Madrasa", "Training Center", "Other"];
 const YEARLY_MONTHS_CHARGED = 10;
 
 // Puts the code's module list into the database. Prices set by a platform admin are kept.
@@ -126,6 +126,7 @@ const throttle = (address: string) => {
 
 export const tenancyService = {
   plans: () => catalog(),
+  types: () => TENANT_TYPES,
   quote,
 
   // A new institution waits for approval. Its admin account exists but is off until then.
@@ -134,7 +135,7 @@ export const tenancyService = {
     const code = text(body?.institutionCode, "Institution code", 20, true).toUpperCase();
     if (!/^[A-Z0-9-]{2,20}$/.test(code)) fail(400, "The institution code has 2 to 20 letters, numbers or dashes.");
     const type = body?.type || "University";
-    if (!TENANT_TYPES.includes(type)) fail(400, `Type must be one of: ${TENANT_TYPES.join(", ")}.`);
+    if (!TENANT_TYPE_IDS.includes(type)) fail(400, `Type must be one of: ${TENANT_TYPE_IDS.join(", ")}.`);
     const contactName = text(body?.contactName, "Contact name", 150, true);
     const email = text(body?.email, "Email", 255, true).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, "Enter a valid email address.");
@@ -210,12 +211,12 @@ export const tenancyService = {
       );
       if (approve) {
         const prices = await tx.query("SELECT id, monthly_price FROM erp_modules WHERE id = ANY($1)", [request.module_ids]);
-        for (const module of prices.rows) {
+        for (const mod of prices.rows) {
           await tx.query(
             `INSERT INTO erp_tenant_modules (tenant_id, module_id, status, starts_on, monthly_price)
              VALUES ($1, $2, 'ACTIVE', CURRENT_DATE, $3)
              ON CONFLICT (tenant_id, module_id) DO UPDATE SET status = 'ACTIVE', ends_on = NULL, monthly_price = EXCLUDED.monthly_price, updated_at = NOW()`,
-            [request.tenant_id, module.id, module.monthly_price]
+            [request.tenant_id, mod.id, mod.monthly_price]
           );
         }
         if (request.kind === "REGISTRATION") {

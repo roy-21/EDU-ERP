@@ -1,7 +1,5 @@
+import { ReportGroup } from "@/components/erp/ReportParts";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function FinanceReportPage() {
-  return <ReportList config={reportPages.financeReport} />;
+export default function Page() {
+  return <ReportGroup group="finance" title="Finance Reports" subtitle="Money received, owed and paid out." />;
 }

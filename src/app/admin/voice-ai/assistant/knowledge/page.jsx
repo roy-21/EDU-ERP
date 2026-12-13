@@ -9,27 +9,87 @@ import { CRUMBS, DOC_STATUS, Notice, Pill, SectionTabs, StatusPill, textareaClas
 const ACCEPT = ".pdf,.docx,.txt,.md,.csv,.html,.htm";
 const size = (bytes) => (bytes > 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
-function UploadForm({ replacing, onClose, onDone }) {
-  const [file, setFile] = useState(null);
+const MAX_BYTES = 7 * 1024 * 1024;
+const MAX_FILES = 20;
+const titleOf = (name) => name.replace(/\.[^.]+$/, "");
+
+// One file to replace a document, or several new documents at once. Files go up one after
+// another; those that went up leave the list, so "Upload" again only retries the ones that failed.
+function UploadForm({ replacing, existing, onClose, onDone }) {
+  const [files, setFiles] = useState([]);
   const [title, setTitle] = useState(replacing?.title || "");
+  const [progress, setProgress] = useState({});
+  const single = Boolean(replacing) || files.length === 1;
+  const known = new Set(existing.map((doc) => doc.fileName.toLowerCase()));
+
+  const pick = (list) => {
+    const chosen = [...(list || [])];
+    setFiles(replacing ? chosen.slice(0, 1) : chosen.slice(0, MAX_FILES));
+    setProgress({});
+  };
+
   return (
-    <FormModal title={replacing ? `Replace "${replacing.title}"` : "Upload a document"} submitLabel={replacing ? "Replace" : "Upload"} submitDisabled={!file} onClose={onClose}
+    <FormModal title={replacing ? `Replace "${replacing.title}"` : "Upload documents"} submitLabel={replacing ? "Replace" : files.length > 1 ? `Upload ${files.length} files` : "Upload"}
+      submitDisabled={files.length === 0} onClose={onClose}
       onSubmit={async () => {
-        if (file.size > 7 * 1024 * 1024) throw new Error("The file is larger than 7 MB. Split it into smaller files.");
-        const body = { title, fileName: file.name, contentBase64: await fileToBase64(file) };
-        if (replacing) await assistantApi.replace(replacing.id, body);
-        else await assistantApi.upload(body);
-        onDone(replacing ? `Replacing "${title || file.name}". The old version answers until the new one is read.` : `Uploaded "${title || file.name}". It is being read now.`);
+        if (replacing) {
+          const file = files[0];
+          if (file.size > MAX_BYTES) throw new Error("The file is larger than 7 MB. Split it into smaller files.");
+          await assistantApi.replace(replacing.id, { title, fileName: file.name, contentBase64: await fileToBase64(file) });
+          onDone(`Replacing "${title || file.name}". The old version answers until the new one is read.`);
+          return;
+        }
+        const failed = [];
+        let uploaded = 0;
+        for (const file of files) {
+          setProgress((now) => ({ ...now, [file.name]: "Uploading…" }));
+          try {
+            if (file.size > MAX_BYTES) throw new Error("larger than 7 MB; split it into smaller files");
+            const name = single && title.trim() ? title.trim() : titleOf(file.name);
+            await assistantApi.upload({ title: name, fileName: file.name, contentBase64: await fileToBase64(file) });
+            uploaded += 1;
+            setProgress((now) => ({ ...now, [file.name]: "Uploaded" }));
+          } catch (err) {
+            failed.push(file);
+            setProgress((now) => ({ ...now, [file.name]: `Failed: ${friendlyError(err)}` }));
+          }
+        }
+        if (failed.length === 0) {
+          onDone(uploaded === 1 ? `Uploaded "${single && title.trim() ? title.trim() : files[0].name}". It is being read now.` : `Uploaded ${uploaded} documents. They are being read now.`);
+          return;
+        }
+        setFiles(failed);
+        throw new Error(`${uploaded ? `${uploaded} uploaded. ` : ""}${failed.length} could not be uploaded; see the list. Press Upload to try them again.`);
       }}>
       <div className="sm:col-span-2">
-        <label htmlFor="doc-file" className="mb-1 block text-sm font-medium text-slate-700">File *</label>
-        <input id="doc-file" type="file" accept={ACCEPT} onChange={(e) => setFile(e.target.files?.[0] || null)} className="block w-full text-sm" />
-        <p className="mt-1 text-xs text-slate-500">PDF, Word (.docx), text, Markdown, CSV or HTML, up to 7 MB. Old .doc files: save as .docx first. Scanned PDFs need OCR.</p>
+        <label htmlFor="doc-file" className="mb-1 block text-sm font-medium text-slate-700">{replacing ? "File *" : "Files *"}</label>
+        <input id="doc-file" type="file" accept={ACCEPT} multiple={!replacing} onChange={(e) => pick(e.target.files)} className="block w-full text-sm" />
+        <p className="mt-1 text-xs text-slate-500">
+          PDF, Word (.docx), text, Markdown, CSV or HTML, up to 7 MB each{replacing ? "" : `, up to ${MAX_FILES} at a time`}. Old .doc files: save as .docx first. Scanned PDFs need OCR.
+        </p>
       </div>
-      <div className="sm:col-span-2">
-        <label htmlFor="doc-title" className="mb-1 block text-sm font-medium text-slate-700">Title</label>
-        <input id="doc-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="e.g. Hostel rules 2026" className={inputClass} />
-      </div>
+      {files.length > 0 && !replacing && (
+        <ul className="space-y-1 text-sm sm:col-span-2">
+          {files.map((file) => {
+            const state = progress[file.name];
+            return (
+              <li key={file.name} className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                <span className="font-medium text-slate-700">{file.name} <span className="font-normal text-slate-500">· {size(file.size)}</span></span>
+                <span className={`text-xs ${state?.startsWith("Failed") || file.size > MAX_BYTES ? "text-red-700" : state === "Uploaded" ? "text-emerald-700" : "text-slate-500"}`}>
+                  {state || (file.size > MAX_BYTES ? "Larger than 7 MB" : known.has(file.name.toLowerCase()) ? "Already uploaded once: use Replace to update it, or this adds a second copy" : "Ready")}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {single && (
+        <div className="sm:col-span-2">
+          <label htmlFor="doc-title" className="mb-1 block text-sm font-medium text-slate-700">Title</label>
+          <input id="doc-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} placeholder="e.g. Hostel rules 2026" className={inputClass} />
+        </div>
+      )}
+      {!replacing && files.length > 1 && <p className="text-xs text-slate-500 sm:col-span-2">Each document is titled with its file name. You can see which document an answer came from.</p>}
     </FormModal>
   );
 }
@@ -106,7 +166,7 @@ export default function KnowledgePage() {
     <SystemShell title="Knowledge Base" crumbs={CRUMBS} subtitle="The only things the assistant answers from: your documents and the answers an admin approved."
       actions={<>
         {canReview && <button onClick={() => setForm({ kind: "answer" })} className={secondaryButton}>Add Answer</button>}
-        {canManage && <button onClick={() => setForm({ kind: "upload" })} className={primaryButton}>Upload Document</button>}
+        {canManage && <button onClick={() => setForm({ kind: "upload" })} className={primaryButton}>Upload Documents</button>}
       </>}>
       <SectionTabs can={can} />
       <ErrorBanner message={documents.error || knowledge.error || actionError} onDismiss={actionError ? () => setActionError("") : undefined} />
@@ -167,7 +227,7 @@ export default function KnowledgePage() {
         </div>
       </section>
 
-      {form?.kind === "upload" && <UploadForm replacing={form.replacing} onClose={() => setForm(null)} onDone={done} />}
+      {form?.kind === "upload" && <UploadForm replacing={form.replacing} existing={docs} onClose={() => { setForm(null); documents.reload(); }} onDone={done} />}
       {form?.kind === "answer" && <AnswerForm onClose={() => setForm(null)} onDone={done} />}
       {preview && (
         <ViewModal title={`What was read from "${preview.doc.title}"`} onClose={() => setPreview(null)}>

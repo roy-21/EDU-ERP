@@ -1,107 +1,170 @@
 "use client";
-import { useState } from "react";
 
-const mockData = [
-  { id: 1, guardianName: "Abdul Karim", mappings: [{ studentId: "STU-001", studentName: "Imran Ahmed", isPrimary: true, isEmergency: true, canPickup: true }, { studentId: "STU-002", studentName: "Rahim Ahmed", isPrimary: false, isEmergency: false, canPickup: true }] },
-  { id: 2, guardianName: "Fatema Begum", mappings: [{ studentId: "STU-001", studentName: "Imran Ahmed", isPrimary: false, isEmergency: false, canPickup: true }, { studentId: "STU-002", studentName: "Rahim Ahmed", isPrimary: true, isEmergency: true, canPickup: true }] },
-];
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { guardiansApi } from "@/lib/guardiansApi";
+import { useMe } from "@/lib/useMe";
+import { ErrorBanner, SystemShell, filterClass, friendlyError, inputClass } from "@/components/erp/ui";
 
-export default function MappingPage() {
-  const [data, setData] = useState(mockData);
-  const [selectedGuardianId, setSelectedGuardianId] = useState(1);
-  
-  const currentGuardian = data.find(g => g.id === selectedGuardianId);
+// Which students each guardian account may see in the portal, and what each link allows:
+// the primary guardian (one per student), emergency contact, and who may pick the child up.
 
-  // Toggle switches logic
-  const handleToggle = (studentId, key) => {
-    setData(prev => prev.map(g => {
-      if (g.id !== selectedGuardianId) return g;
-      return {
-        ...g,
-        mappings: g.mappings.map(m => m.studentId === studentId ? { ...m, [key]: !m[key] } : m)
-      };
-    }));
+const CRUMBS = [{ href: "/admin/guardian/profiles", label: "Guardian Management" }];
+
+function Toggle({ label, checked, disabled, onChange }) {
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} onClick={() => onChange(!checked)}
+        className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${checked ? "bg-blue-600" : "bg-slate-300"} disabled:opacity-50`}>
+        <span className={`inline-block h-4 w-4 rounded-full bg-white transition-transform ${checked ? "translate-x-4" : "translate-x-0.5"}`} />
+      </button>
+      <span className="text-slate-700">{label}</span>
+    </label>
+  );
+}
+
+function Links({ guardian, canEdit, onChanged }) {
+  const [children, setChildren] = useState(guardian.children);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [search, setSearch] = useState("");
+  const [found, setFound] = useState([]);
+  const [relationship, setRelationship] = useState("");
+  const [removing, setRemoving] = useState("");
+
+  const act = async (work) => {
+    setBusy(true);
+    setError("");
+    try {
+      setChildren((await work()).children);
+      onChanged();
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const lookup = (text) => {
+    setSearch(text);
+    if (text.trim().length < 2) return setFound([]);
+    guardiansApi.searchStudents(text).then((result) => setFound(result.students)).catch(() => setFound([]));
   };
 
   return (
-    <div className="p-6 h-[calc(100vh-4rem)] overflow-y-auto bg-slate-50">
-      <h1 className="text-2xl font-bold text-slate-800 mb-6">Student-Guardian Mapping</h1>
-      
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
-        {/* Left: Guardian List for selection */}
-        <div className="bg-white rounded-lg border border-slate-200 shadow-sm p-4 h-fit">
-          <h3 className="text-sm font-bold text-slate-700 mb-3 border-b pb-2">Select Guardian</h3>
-          <div className="space-y-2">
-            {data.map(g => (
-              <button
-                key={g.id}
-                onClick={() => setSelectedGuardianId(g.id)}
-                className={`w-full text-left p-3 rounded-md text-sm transition-colors ${selectedGuardianId === g.id ? "bg-blue-50 border border-blue-300 text-blue-700 font-medium" : "hover:bg-slate-50 border border-transparent"}`}
-              >
-                {g.guardianName}
-                <span className="text-xs text-slate-400 block">({g.mappings.length} students)</span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Right: Mapping Controls */}
-        {currentGuardian && (
-          <div className="lg:col-span-2 bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-slate-200 bg-slate-50">
-              <h3 className="text-sm font-bold text-slate-700">Mapping for: <span className="text-blue-600">{currentGuardian.guardianName}</span></h3>
+    <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
+      <div>
+        <h2 className="text-lg font-bold text-slate-900">{guardian.fullName}</h2>
+        <p className="text-sm text-slate-600">{[guardian.phone, guardian.email].filter(Boolean).join(" · ")} · <Link href={`/admin/guardian/profiles?open=${guardian.id}`} className="text-blue-600 hover:text-blue-800">Profile</Link></p>
+      </div>
+      <ErrorBanner message={error} />
+      {children.length === 0 && <p className="text-sm text-slate-500">Not linked to any student yet.</p>}
+      <ul className="space-y-3">
+        {children.map((c) => (
+          <li key={c.studentNo} className="space-y-2 rounded-lg border border-slate-200 p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <p className="text-sm"><span className="font-medium text-slate-900">{c.name}</span> <span className="text-slate-500">{c.studentNo} · {c.className || "No class"}</span></p>
+              {canEdit && (removing === c.studentNo ? (
+                <span className="flex items-center gap-2 text-sm">
+                  Remove? {guardian.fullName} will no longer see {c.name} in the portal.
+                  <button disabled={busy} onClick={() => act(() => guardiansApi.removeLink(guardian.id, c.studentNo)).then(() => setRemoving(""))} className="font-medium text-red-600 hover:text-red-800">Yes, remove</button>
+                  <button onClick={() => setRemoving("")} className="text-slate-500">No</button>
+                </span>
+              ) : <button onClick={() => setRemoving(c.studentNo)} className="text-sm text-red-600 hover:text-red-800">Remove</button>)}
             </div>
-            
-            <table className="w-full text-sm">
-              <thead className="bg-white border-b border-slate-200">
-                <tr>
-                  <th className="text-left p-3 font-medium text-slate-600">Student</th>
-                  <th className="text-center p-3 font-medium text-slate-600">Custody Status</th>
-                  <th className="text-center p-3 font-medium text-slate-600">Primary Contact</th>
-                  <th className="text-center p-3 font-medium text-slate-600">Emergency Contact</th>
-                  <th className="text-center p-3 font-medium text-slate-600">Pickup Permission</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {currentGuardian.mappings.map((map) => (
-                  <tr key={map.studentId} className="hover:bg-slate-50">
-                    <td className="p-3 font-medium text-slate-700">
-                      <div>{map.studentName}</div>
-                      <div className="text-xs text-slate-400">{map.studentId}</div>
-                    </td>
-                    <td className="p-3 text-center text-xs text-slate-600 bg-slate-50 rounded font-mono">Active</td>
-                    <td className="p-3 text-center">
-                      <button
-                        onClick={() => handleToggle(map.studentId, "isPrimary")}
-                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${map.isPrimary ? "bg-blue-600" : "bg-slate-300"}`}
-                      >
-                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${map.isPrimary ? "translate-x-6" : "translate-x-1"}`} />
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <label className="flex items-center gap-2 text-sm">
+                <span className="text-slate-700">Relationship</span>
+                <input defaultValue={c.relationship} disabled={!canEdit || busy} aria-label={`Relationship to ${c.name}`}
+                  onBlur={(e) => e.target.value.trim() !== c.relationship && act(() => guardiansApi.updateLink(guardian.id, c.studentNo, { relationship: e.target.value.trim() }))}
+                  className="w-32 rounded-md border border-slate-300 px-2 py-1 text-sm" />
+              </label>
+              <Toggle label="Primary guardian" checked={c.isPrimary} disabled={!canEdit || busy} onChange={(v) => act(() => guardiansApi.updateLink(guardian.id, c.studentNo, { isPrimary: v }))} />
+              <Toggle label="Emergency contact" checked={c.emergencyContact} disabled={!canEdit || busy} onChange={(v) => act(() => guardiansApi.updateLink(guardian.id, c.studentNo, { emergencyContact: v }))} />
+              <Toggle label="May pick up" checked={c.canPickup} disabled={!canEdit || busy} onChange={(v) => act(() => guardiansApi.updateLink(guardian.id, c.studentNo, { canPickup: v }))} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      {canEdit && (
+        <div className="space-y-2 border-t border-slate-100 pt-3">
+          <p className="text-sm font-medium text-slate-700">Link another student</p>
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-72 flex-1">
+              <input aria-label="Find a student" value={search} onChange={(e) => lookup(e.target.value)} placeholder="Student name or ID" className={inputClass} />
+              {found.length > 0 && (
+                <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-lg border border-slate-200 bg-white shadow">
+                  {found.map((s) => (
+                    <li key={s.studentNo}>
+                      <button type="button" disabled={busy} onClick={() => { act(() => guardiansApi.addLink(guardian.id, s.studentNo, relationship)); setSearch(""); setFound([]); }}
+                        className="block w-full px-3 py-2 text-left text-sm hover:bg-slate-50">
+                        {s.name} <span className="text-xs text-slate-500">{s.studentNo} · {s.className}{s.guardianName ? ` · guardian on record: ${s.guardianName}` : ""}</span>
                       </button>
-                    </td>
-                    <td className="p-3 text-center">
-                      <button
-                        onClick={() => handleToggle(map.studentId, "isEmergency")}
-                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${map.isEmergency ? "bg-red-500" : "bg-slate-300"}`}
-                      >
-                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${map.isEmergency ? "translate-x-6" : "translate-x-1"}`} />
-                      </button>
-                    </td>
-                    <td className="p-3 text-center">
-                      <button
-                        onClick={() => handleToggle(map.studentId, "canPickup")}
-                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${map.canPickup ? "bg-green-500" : "bg-slate-300"}`}
-                      >
-                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${map.canPickup ? "translate-x-6" : "translate-x-1"}`} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <input aria-label="Relationship" value={relationship} onChange={(e) => setRelationship(e.target.value)} placeholder="Relationship (e.g. Mother)" className={`${filterClass} w-56`} />
           </div>
+          <p className="text-xs text-slate-500">Pick the student from the list to link them. The guardian sees them in the portal at once.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const linkedGuardian = () => {
+  try {
+    return typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("guardian") || "";
+  } catch {
+    return "";
+  }
+};
+
+export default function MappingPage() {
+  const { can } = useMe();
+  const [search, setSearch] = useState("");
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(linkedGuardian);
+  const [version, setVersion] = useState(0);
+
+  const load = useCallback(() => guardiansApi.list({ account: "yes", search }).then((result) => { setData(result); setError(""); }).catch((err) => setError(friendlyError(err))), [search]);
+  useEffect(() => {
+    load();
+  }, [load, version]);
+  const rows = data?.guardians || [];
+  const selected = rows.find((g) => g.id === open);
+
+  return (
+    <SystemShell title="Student-Guardian Mapping" crumbs={CRUMBS} subtitle="Which children each guardian sees in the portal, the primary guardian, emergency contacts and who may pick a child up.">
+      <ErrorBanner message={error} />
+      <p className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
+        Only guardians with a portal account are listed. Guardians only written on a student&apos;s record are in <Link href="/admin/guardian/profiles" className="font-medium text-blue-600">Guardian Profiles</Link>, where you can give them an account.
+      </p>
+      <input aria-label="Search" placeholder="Search guardian or child" value={search} onChange={(e) => setSearch(e.target.value)} className={`${filterClass} min-w-72`} />
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <div className="rounded-xl border border-slate-200 bg-white">
+          {data && rows.length === 0 && <p className="p-4 text-sm text-slate-500">No guardian accounts match.</p>}
+          <ul className="divide-y divide-slate-100">
+            {rows.map((g) => (
+              <li key={g.id}>
+                <button onClick={() => setOpen(g.id)} className={`w-full p-4 text-left hover:bg-slate-50 ${open === g.id ? "bg-blue-50" : ""}`}>
+                  <span className="block font-medium text-slate-900">{g.fullName}{g.status !== "ACTIVE" ? " (turned off)" : ""}</span>
+                  <span className="block text-xs text-slate-500">
+                    {g.children.length ? g.children.map((c) => `${c.name}${c.isPrimary ? " ★" : ""}`).join(", ") : "No children linked"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {selected ? <Links key={selected.id} guardian={selected} canEdit={can("guardian.update")} onChanged={() => setVersion((v) => v + 1)} /> : (
+          data && <div className="rounded-xl border border-dashed border-slate-300 p-6 text-sm text-slate-500">Choose a guardian to see and change their links. ★ marks the primary guardian.</div>
         )}
       </div>
-    </div>
+      {!data && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {selected && <p className="text-xs text-slate-500">Changes are saved at once and recorded in the audit log.</p>}
+    </SystemShell>
   );
 }

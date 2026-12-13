@@ -1,5 +1,5 @@
 // src/lib/api.js
-// Centralized API Client for NextGen ERP Frontend -> Core ERP Backend (Port 4000)
+// Central API client: CERIMS frontend -> CERIMS core-api (port 4000)
 
 const CORE_API_BASE_URL =
   process.env.NEXT_PUBLIC_CORE_API_URL || "http://localhost:4000/api/v1";
@@ -36,7 +36,8 @@ async function request(endpoint, options = {}) {
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
       // The account was disabled, its password changed, or the session expired: sign in again.
-      const isSignIn = endpoint.startsWith("/auth/login") || endpoint.startsWith("/auth/change-password");
+      const isSignIn = endpoint.startsWith("/auth/login") || endpoint.startsWith("/auth/two-step") || endpoint.startsWith("/auth/change-password") ||
+        endpoint.startsWith("/auth/forgot-password") || endpoint.startsWith("/auth/reset-password");
       if (typeof window !== "undefined" && !isSignIn && headers.Authorization &&
           (response.status === 401 || errorData.code === "PASSWORD_CHANGE_REQUIRED")) {
         localStorage.removeItem("erp_access_token");
@@ -44,15 +45,18 @@ async function request(endpoint, options = {}) {
         document.cookie = "erp_access_token=; path=/; max-age=0";
         window.location.href = `/login?from=${encodeURIComponent(window.location.pathname)}`;
       }
-      throw new Error(
-        errorData.error || `HTTP ${response.status}: ${response.statusText}`
-      );
+      // Some refusals carry details a page can act on, such as possible duplicate students.
+      const failure = new Error(errorData.error || `HTTP ${response.status}: ${response.statusText}`);
+      failure.status = response.status;
+      if (errorData.code) failure.code = errorData.code;
+      if (errorData.details) failure.details = errorData.details;
+      throw failure;
     }
 
     const json = await response.json();
     return json.data !== undefined ? json.data : json;
   } catch (err) {
-    console.warn(`[Core ERP API Warning] Request to ${url} failed:`, err.message);
+    console.warn(`[CERIMS API Warning] Request to ${url} failed:`, err.message);
     throw err;
   }
 }

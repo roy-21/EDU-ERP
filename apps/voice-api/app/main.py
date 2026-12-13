@@ -62,7 +62,7 @@ def health_check():
                 "Text-to-Speech (TTS)",
                 "Auto-Objection Detection",
                 "Core ERP Auto-Ticketing",
-                "Staff Routing & Notification"
+                "Call-back Requests"
             ]
         }
     }
@@ -90,10 +90,7 @@ def inbound_call_webhook(payload: InboundWebhookPayload):
         "data": {
             "session_id": session.id,
             "status": session.status.value,
-            "greeting": (
-                "Assalamu Alaikum! Welcome to the Institution Voice Assistant. "
-                "How may I help you today?"
-            )
+            "greeting": f"{session_manager.welcome(session)} How may I help you today?"
         }
     }
 
@@ -108,7 +105,7 @@ def simulate_call(req: SimulateCallRequest):
       1. Creates session
       2. Processes each caller message through NLP
       3. Detects objections → auto-files Core ERP tickets
-      4. Detects person requests → prepares routing notifications
+      4. Detects person requests → leaves call-back requests with the office (no transfer is made)
       5. Returns complete conversation transcript & session state
     """
     session = session_manager.create_session(
@@ -150,8 +147,10 @@ def simulate_call(req: SimulateCallRequest):
             "objection_detected": final_session.is_objection_detected,
             "objection_category": final_session.objection_category,
             "erp_ticket_id": final_session.erp_ticket_id,
+            "complaints": [c.model_dump() for c in final_session.complaints],
             "target_person_requested": final_session.target_person_requested,
             "transfer_status": final_session.transfer_status,
+            "callbacks": [c.model_dump() for c in final_session.callbacks],
             "conversation": conversation_turns,
             "full_transcript": [
                 {"speaker": t.speaker, "message": t.message, "timestamp": t.timestamp}
@@ -188,6 +187,7 @@ def call_history(
                 "objection_detected": s.is_objection_detected,
                 "objection_category": s.objection_category,
                 "erp_ticket_id": s.erp_ticket_id,
+                "complaints": [c.model_dump() for c in s.complaints],
                 "started_at": s.started_at,
                 "duration_seconds": s.duration_seconds
             }

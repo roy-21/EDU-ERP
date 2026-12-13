@@ -4,7 +4,8 @@ import { newId, toIso } from "../hostel/hostel.common";
 import { Actor, audit } from "../identity/identity.service";
 import { fail, inTx, text } from "../academics/academics.common";
 import { EngineUnavailable, assistantEngine } from "./assistant-engine.client";
-import { chunkText, cleanText, termsOf, wordsOf } from "./assistant-text";
+import { chunkText, cleanText, queryGroupsOf, termsOf, wordsOf } from "./assistant-text";
+import { withUsage } from "./assistant-usage";
 
 // The assistant's trusted knowledge: documents an admin uploaded, and answers an admin
 // approved. Nothing else is ever searched. Every query is limited to one institution.
@@ -216,7 +217,8 @@ export const processNextDocument = async (): Promise<boolean> => {
     if (!textContent) throw new Error("No text was found in this file. A scanned PDF needs OCR before it can be used.");
     const chunks = chunkText(textContent);
     if (chunks.length === 0) throw new Error("The file has no readable words.");
-    const { vectors, model } = await embedAll(chunks, "document");
+    // Reading a document is the institution's AI use, counted against it.
+    const { vectors, model } = await withUsage({ institutionId: claimed.institution_id, userId: null, role: "" }, () => embedAll(chunks, "document"));
     await inTx(async (tx) => {
       const still = (await tx.query("SELECT 1 FROM ai_documents WHERE id = $1 AND status = 'PROCESSING' FOR UPDATE", [claimed.id])).rows[0];
       if (!still) return; // deleted or replaced while it was being read
@@ -257,17 +259,39 @@ export const triggerIngestion = () => {
   });
 };
 
+// Passages read before Bangla words carried sound keys (see assistant-text) get them now, so
+// Banglish questions find documents that were uploaded earlier. Runs a batch at a time.
+export const refreshChunkTerms = async (limit = 200): Promise<number> => {
+  const { rows } = await postgresService.query(
+    `SELECT id, content FROM ai_chunks
+      WHERE content ~ '[ঀ-৿]' AND NOT EXISTS (SELECT 1 FROM unnest(terms) t WHERE t LIKE '~%')
+      LIMIT $1`,
+    [limit]
+  );
+  for (const row of rows) {
+    const terms = termsOf(row.content);
+    // A bare "~" marks a passage as done even if none of its words made a key; no question asks for it.
+    if (!terms.some((term) => term.startsWith("~"))) terms.push("~");
+    await postgresService.query("UPDATE ai_chunks SET terms = $2 WHERE id = $1", [row.id, terms]);
+  }
+  return rows.length;
+};
+
 // Adds embeddings to passages read before an embedding model was available, or made with an
 // older model. Runs a batch at a time from the scheduler.
 export const backfillEmbeddings = async (limit = 32): Promise<number> => {
   const status = await assistantEngine.status();
   if (!status.embeddings || !status.embeddingModel) return 0;
+  // One institution per batch, so its tokens are counted against it.
   const { rows } = await postgresService.query(
-    "SELECT id, document_id, content FROM ai_chunks WHERE embedding IS NULL OR embedding_model <> $1 ORDER BY created_at LIMIT $2",
+    `SELECT id, document_id, content, institution_id FROM ai_chunks WHERE (embedding IS NULL OR embedding_model <> $1)
+       AND institution_id = (SELECT institution_id FROM ai_chunks WHERE embedding IS NULL OR embedding_model <> $1 ORDER BY created_at LIMIT 1)
+     ORDER BY created_at LIMIT $2`,
     [status.embeddingModel, limit]
   );
   if (rows.length === 0) return 0;
-  const result = await assistantEngine.embed(rows.map((row: any) => row.content), "document").catch((err) => {
+  const result = await withUsage({ institutionId: rows[0].institution_id, userId: null, role: "" },
+    () => assistantEngine.embed(rows.map((row: any) => row.content), "document")).catch((err) => {
     console.warn("[Assistant] Adding embeddings failed; will try again:", err.message);
     return null;
   });
@@ -344,6 +368,8 @@ export type Hit = {
   // Cosine similarity of embeddings, when both have one.
   semantic: number | null;
   score: number;
+  // When the document was last read, or the answer approved: the newer one wins a conflict.
+  date: string | null;
 };
 
 const cosine = (a: number[], b: number[]) => {
@@ -358,8 +384,75 @@ const cosine = (a: number[], b: number[]) => {
   return na && nb ? dot / Math.sqrt(na * nb) : 0;
 };
 
+// ---- Finding passages by meaning ---------------------------------------------------------
+// With the pgvector extension, Postgres ranks every passage of the institution itself and
+// returns the closest few. Without it, the passages are read in batches and ranked here; that
+// is slower for a very large knowledge base, but no passage is ever left out.
+
+const NEAREST = 40;
+let vectorReady: Promise<boolean> | null = null;
+
+export const pgvectorReady = (): Promise<boolean> => {
+  if (!vectorReady) {
+    vectorReady = (async () => {
+      try {
+        const available = (await postgresService.query("SELECT 1 FROM pg_available_extensions WHERE name = 'vector'")).rows.length > 0;
+        if (!available) return false;
+        await postgresService.query("CREATE EXTENSION IF NOT EXISTS vector");
+        // The column and its trigger are made once. Making them again at every start would lock the table while people ask.
+        const made = (await postgresService.query(
+          `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'ai_chunks'::regclass AND attname = 'embedding_v' AND NOT attisdropped)
+             AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'ai_chunks'::regclass AND tgname = 'ai_chunks_vector_copy') AS yes`)).rows[0].yes;
+        if (!made) await postgresService.query("ALTER TABLE ai_chunks ADD COLUMN IF NOT EXISTS embedding_v vector");
+        // The vector copy follows the stored embedding on every insert and update.
+        await postgresService.query(`CREATE OR REPLACE FUNCTION ai_chunks_vector_copy() RETURNS trigger AS $$
+          BEGIN NEW.embedding_v := CASE WHEN NEW.embedding IS NULL THEN NULL ELSE NEW.embedding::vector END; RETURN NEW; END $$ LANGUAGE plpgsql`);
+        if (!made) {
+          await postgresService.query("DROP TRIGGER IF EXISTS ai_chunks_vector_copy ON ai_chunks");
+          await postgresService.query("CREATE TRIGGER ai_chunks_vector_copy BEFORE INSERT OR UPDATE OF embedding ON ai_chunks FOR EACH ROW EXECUTE FUNCTION ai_chunks_vector_copy()");
+        }
+        await postgresService.query("UPDATE ai_chunks SET embedding_v = embedding::vector WHERE embedding IS NOT NULL AND embedding_v IS NULL");
+        console.log("[Assistant] pgvector is on: passages are ranked by meaning inside Postgres.");
+        return true;
+      } catch (err: any) {
+        console.warn("[Assistant] pgvector could not be set up; ranking by meaning in the API instead:", err.message);
+        return false;
+      }
+    })();
+  }
+  return vectorReady;
+};
+
+const nearestByMeaning = async (institutionId: string, vector: number[], model: string, fields: string, from: string): Promise<any[]> => {
+  // Vectors from different models cannot be compared, so only the current model's are used.
+  if (await pgvectorReady()) {
+    const literal = `[${vector.join(",")}]`;
+    return (await postgresService.query(
+      `SELECT ${fields}, 1 - (c.embedding_v <=> $2::vector) AS meaning ${from}
+         AND c.embedding_model = $3 AND c.embedding_v IS NOT NULL AND vector_dims(c.embedding_v) = $4
+       ORDER BY c.embedding_v <=> $2::vector LIMIT ${NEAREST}`,
+      [institutionId, literal, model, vector.length]
+    )).rows;
+  }
+  const best: any[] = [];
+  let after = "";
+  for (;;) {
+    const batch = (await postgresService.query(
+      `SELECT ${fields}, c.embedding ${from} AND c.embedding IS NOT NULL AND c.embedding_model = $2 AND c.id > $3 ORDER BY c.id LIMIT 2000`,
+      [institutionId, model, after]
+    )).rows;
+    for (const row of batch) {
+      best.push({ ...row, meaning: cosine(vector, row.embedding.map(Number)), embedding: undefined });
+    }
+    best.sort((a, b) => b.meaning - a.meaning).splice(NEAREST);
+    if (batch.length < 2000) return best;
+    after = batch[batch.length - 1].id;
+  }
+};
+
 export const searchKnowledge = async (institutionId: string, question: string, limit = 6): Promise<Hit[]> => {
-  const queryTerms = termsOf(question);
+  const queryGroups = queryGroupsOf(question);
+  const queryTerms = [...new Set(queryGroups.flat())];
   if (queryTerms.length === 0) return [];
   const live = `(c.document_id IS NOT NULL AND d.status = 'READY') OR (c.knowledge_id IS NOT NULL AND k.status = 'ACTIVE')`;
   const total = Number((await postgresService.query(
@@ -375,13 +468,16 @@ export const searchKnowledge = async (institutionId: string, question: string, l
   );
   const idf = (term: string) => Math.log(1 + (total - (df.get(term) || 0) + 0.5) / ((df.get(term) || 0) + 0.5));
   const weight = (terms: string[]) => terms.reduce((sum, term) => sum + idf(term), 0);
-  const questionWeight = weight(queryTerms);
+  // A word of the question weighs as much as its rarest form, and counts once however many of its forms match.
+  const groupWeight = (forms: string[]) => Math.max(...forms.map(idf));
+  const questionWeight = queryGroups.reduce((sum, forms) => sum + groupWeight(forms), 0);
 
-  const select = `SELECT c.id, c.content, c.terms, c.embedding, c.embedding_model, c.document_id, c.knowledge_id, d.title AS doc_title,
-      k.question AS k_question, k.answer AS k_answer, k.explanation AS k_explanation
-    FROM ai_chunks c LEFT JOIN ai_documents d ON d.id = c.document_id LEFT JOIN ai_knowledge k ON k.id = c.knowledge_id
+  const fields = `c.id, c.content, c.terms, c.embedding_model, c.document_id, c.knowledge_id, d.title AS doc_title,
+      COALESCE(d.processed_at, d.created_at, k.approved_at) AS source_date,
+      k.question AS k_question, k.answer AS k_answer, k.explanation AS k_explanation`;
+  const from = `FROM ai_chunks c LEFT JOIN ai_documents d ON d.id = c.document_id LEFT JOIN ai_knowledge k ON k.id = c.knowledge_id
     WHERE c.institution_id = $1 AND (${live})`;
-  const lexical = (await postgresService.query(`${select} AND c.terms && $2 LIMIT 400`, [institutionId, queryTerms])).rows;
+  const lexical = (await postgresService.query(`SELECT ${fields}, c.embedding ${from} AND c.terms && $2 LIMIT 400`, [institutionId, queryTerms])).rows;
 
   // With an embedding provider, passages that share meaning but no words are found too.
   let queryVector: number[] | null = null;
@@ -389,12 +485,11 @@ export const searchKnowledge = async (institutionId: string, question: string, l
   const embedded = await embedAll([question], "query");
   if (embedded.vectors[0]) {
     queryVector = embedded.vectors[0];
-    // Vectors from different models cannot be compared, so only the current model's are used.
-    semanticRows = (await postgresService.query(`${select} AND c.embedding IS NOT NULL AND c.embedding_model = $2 LIMIT 3000`, [institutionId, embedded.model])).rows;
+    semanticRows = await nearestByMeaning(institutionId, queryVector, embedded.model, fields, from);
   }
 
   const rows = new Map<string, any>();
-  for (const row of [...lexical, ...semanticRows]) rows.set(row.id, row);
+  for (const row of [...lexical, ...semanticRows]) rows.set(row.id, { ...rows.get(row.id), ...row });
   const avgLength = 150;
   const hits: Hit[] = [];
   for (const row of rows.values()) {
@@ -402,7 +497,8 @@ export const searchKnowledge = async (institutionId: string, question: string, l
     const counts = new Map<string, number>();
     for (const word of words) counts.set(word, (counts.get(word) || 0) + 1);
     const matched = queryTerms.filter((term) => counts.has(term));
-    const coverage = questionWeight ? weight(matched) / questionWeight : 0;
+    const found = queryGroups.filter((forms) => forms.some((term) => counts.has(term)));
+    const coverage = questionWeight ? found.reduce((sum, forms) => sum + groupWeight(forms), 0) / questionWeight : 0;
     let bm25 = 0;
     for (const term of matched) {
       const tf = counts.get(term) as number;
@@ -416,7 +512,8 @@ export const searchKnowledge = async (institutionId: string, question: string, l
       const backward = storedTerms.length ? weight(shared) / weight(storedTerms) : 0;
       similarity = forward + backward > 0 ? (2 * forward * backward) / (forward + backward) : 0;
     }
-    const semantic = queryVector && row.embedding && row.embedding_model === embedded.model ? cosine(queryVector, row.embedding.map(Number)) : null;
+    const semantic = row.meaning !== undefined && row.meaning !== null ? Number(row.meaning)
+      : queryVector && row.embedding && row.embedding_model === embedded.model ? cosine(queryVector, row.embedding.map(Number)) : null;
     const lexicalScore = row.knowledge_id ? Math.max(similarity, coverage * 0.9) : coverage;
     const score = semantic === null ? lexicalScore + bm25 / 100 : 0.5 * lexicalScore + 0.5 * Math.max(0, semantic) + bm25 / 100;
     if (lexicalScore === 0 && (semantic === null || semantic < 0.5)) continue;
@@ -432,6 +529,7 @@ export const searchKnowledge = async (institutionId: string, question: string, l
       similarity: Math.round(similarity * 1000) / 1000,
       semantic: semantic === null ? null : Math.round(semantic * 1000) / 1000,
       score: Math.round(score * 1000) / 1000,
+      date: row.source_date ? new Date(row.source_date).toISOString() : null,
     });
   }
   return hits.sort((a, b) => b.score - a.score).slice(0, limit);

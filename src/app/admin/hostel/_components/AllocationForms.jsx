@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import { useCallback, useEffect, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
 import { useHostelPermissions } from "@/lib/hostelPermissions";
@@ -237,6 +238,7 @@ function BillingFields({ form, setValue, isStartLocked }) {
 }
 
 function AllocationFormBody({ allocation, documents = [], seats, fixedSeat, hostelNames, onClose, onSaved }) {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const canEditStudent = has("manage_students");
   const canEditAllocation = has("manage_allocations");
@@ -348,7 +350,7 @@ function AllocationFormBody({ allocation, documents = [], seats, fixedSeat, host
       onSubmit={handleSubmit}
       onClose={onClose}
     >
-      <SectionTitle>Student Information</SectionTitle>
+      <SectionTitle>{w("Student Information")}</SectionTitle>
       {studentInput("student-name", "Student Full Name *", "studentName")}
       {studentInput("student-id", "Student ID / Registration No. *", "studentId", { placeholder: "e.g. STU-2024-001" })}
       {studentInput("student-phone", `Student Phone${isAllocating ? " *" : ""}`, "studentPhone", { placeholder: "e.g. 01700000000" })}

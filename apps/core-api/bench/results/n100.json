@@ -1,0 +1,70 @@
+{
+  "run": "n100",
+  "at": "2026-12-02T19:44:26.713Z",
+  "machine": {
+    "cpus": 8,
+    "cpu": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
+    "memoryGb": 21,
+    "node": "v24.11.1",
+    "platform": "win32 10.0.26300"
+  },
+  "data": {
+    "institutions": 100,
+    "students": 7878,
+    "attendance_marks": 153720,
+    "exam_marks": 7686
+  },
+  "dashboardFresh": {
+    "requests": 3,
+    "p50": 2016,
+    "p95": 2342,
+    "p99": 2342,
+    "max": 2342,
+    "perSecond": null
+  },
+  "dashboardKept": {
+    "requests": 60,
+    "p50": 101,
+    "p95": 180,
+    "p99": 195,
+    "max": 195,
+    "perSecond": 91.5
+  },
+  "directory": {
+    "requests": 60,
+    "p50": 42,
+    "p95": 52,
+    "p99": 60,
+    "max": 60,
+    "perSecond": 224.6
+  },
+  "allocatorPreview": {
+    "requests": 10,
+    "p50": 78,
+    "p95": 205,
+    "p99": 205,
+    "max": 205,
+    "perSecond": 17.9
+  },
+  "teacherForecast": {
+    "requests": 10,
+    "p50": 29,
+    "p95": 38,
+    "p99": 38,
+    "max": 38,
+    "perSecond": 63.7
+  },
+  "statsPerInstitution": {
+    "requests": 30,
+    "p50": 21,
+    "p95": 29,
+    "p99": 34,
+    "max": 34,
+    "perSecond": null
+  },
+  "allocatorAlone": {
+    "1000": 160,
+    "5000": 723,
+    "10000": 1676
+  }
+}

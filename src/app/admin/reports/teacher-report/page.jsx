@@ -1,7 +1,5 @@
+import { ReportGroup } from "@/components/erp/ReportParts";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function TeacherReportPage() {
-  return <ReportList config={reportPages.teacherReport} />;
+export default function Page() {
+  return <ReportGroup group="teacher" title="Teacher Reports" subtitle="Who teaches what, and how well classes are attended." />;
 }

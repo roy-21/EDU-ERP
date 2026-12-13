@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
@@ -205,6 +206,7 @@ export function HostelFeatureGate({ children }) {
 }
 
 export function PageShell({ title, subtitle, crumbs = [], actions, children }) {
+  const w = useWords();
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6">
       <div className="mx-auto max-w-7xl space-y-6">
@@ -221,18 +223,18 @@ export function PageShell({ title, subtitle, crumbs = [], actions, children }) {
               <span key={crumb.href} className="flex items-center gap-2">
                 <span>/</span>
                 <Link href={crumb.href} className="hover:text-blue-600">
-                  {crumb.label}
+                  {w(crumb.label)}
                 </Link>
               </span>
             ))}
             <span>/</span>
-            <span className="text-slate-700">{title}</span>
+            <span className="text-slate-700">{w(title)}</span>
           </div>
 
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
             <div>
-              <h1 className="text-2xl font-bold text-slate-800">{title}</h1>
-              {subtitle && <p className="mt-1 text-sm text-slate-500">{subtitle}</p>}
+              <h1 className="text-2xl font-bold text-slate-800">{w(title)}</h1>
+              {subtitle && <p className="mt-1 text-sm text-slate-500">{w(subtitle)}</p>}
             </div>
             {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
           </div>
@@ -245,11 +247,12 @@ export function PageShell({ title, subtitle, crumbs = [], actions, children }) {
 }
 
 export function StatGrid({ stats, isLoading }) {
+  const w = useWords();
   return (
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4 xl:grid-cols-5">
       {stats.map((stat) => (
         <div key={stat.label} className="rounded-xl border border-slate-200 bg-white p-5">
-          <p className="text-sm text-slate-500">{stat.label}</p>
+          <p className="text-sm text-slate-500">{w(stat.label)}</p>
           <p className={`mt-2 text-2xl font-bold ${stat.color || "text-slate-800"}`}>
             {isLoading ? "—" : stat.value}
           </p>
@@ -290,6 +293,7 @@ export function ErrorBanner({ message, onDismiss }) {
 }
 
 export function DataTable({ columns, isLoading, loadError, onRetry, emptyMessage, children, hasRows, minWidth = "min-w-[800px]" }) {
+  const w = useWords();
   const message = isLoading ? "Loading..." : !loadError && !hasRows ? emptyMessage : "";
 
   return (
@@ -299,7 +303,7 @@ export function DataTable({ columns, isLoading, loadError, onRetry, emptyMessage
           <tr className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500">
             {columns.map((column) => (
               <th key={column} className="px-4 py-3">
-                {column}
+                {w(column)}
               </th>
             ))}
           </tr>
@@ -309,7 +313,7 @@ export function DataTable({ columns, isLoading, loadError, onRetry, emptyMessage
           {(message || (!isLoading && loadError)) && (
             <tr>
               <td colSpan={columns.length} className="px-4 py-10 text-center text-slate-500">
-                {message}
+                {w(message)}
                 {!isLoading && loadError && (
                   <span role="alert">
                     <span className="block text-red-600">{loadError}</span>
@@ -328,10 +332,11 @@ export function DataTable({ columns, isLoading, loadError, onRetry, emptyMessage
 }
 
 export function Field({ id, label, children, wide }) {
+  const w = useWords();
   return (
     <div className={wide ? "sm:col-span-2" : ""}>
       <label htmlFor={id} className="mb-1 block text-sm font-medium text-slate-700">
-        {label}
+        {w(label)}
       </label>
       {children}
     </div>
@@ -353,6 +358,7 @@ export function TextField({ id, label, value, onChange, wide, ...props }) {
 }
 
 export function SelectField({ id, label, value, onChange, options, wide }) {
+  const w = useWords();
   return (
     <Field id={id} label={label} wide={wide}>
       <select
@@ -366,7 +372,7 @@ export function SelectField({ id, label, value, onChange, options, wide }) {
             typeof option === "string" ? { value: option, label: option } : option;
           return (
             <option key={optionValue} value={optionValue}>
-              {optionLabel}
+              {w(optionLabel)}
             </option>
           );
         })}
@@ -376,6 +382,7 @@ export function SelectField({ id, label, value, onChange, options, wide }) {
 }
 
 export function FormModal({ title, submitLabel = "Save", onSubmit, onClose, children, submitDisabled = false }) {
+  const w = useWords();
   const [error, setError] = useState("");
   const [isSaving, setIsSaving] = useState(false);
 
@@ -398,13 +405,13 @@ export function FormModal({ title, submitLabel = "Save", onSubmit, onClose, chil
       <form
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-label={w(title)}
         onSubmit={handleSubmit}
         noValidate
         className="my-4 w-full max-w-2xl rounded-xl bg-white shadow-xl"
       >
         <div className="border-b border-slate-200 p-5">
-          <h2 className="text-lg font-bold text-slate-800">{title}</h2>
+          <h2 className="text-lg font-bold text-slate-800">{w(title)}</h2>
         </div>
 
         <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
@@ -429,7 +436,7 @@ export function FormModal({ title, submitLabel = "Save", onSubmit, onClose, chil
             disabled={isSaving || submitDisabled}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60"
           >
-            {isSaving ? "Saving..." : submitLabel}
+            {isSaving ? "Saving..." : w(submitLabel)}
           </button>
         </div>
       </form>

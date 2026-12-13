@@ -12,13 +12,12 @@ const toBase64 = (file) =>
     reader.readAsDataURL(file);
   });
 
-// Each page is saved on the server for this institution only.
+const startOf = (fields, saved) => ({ ...Object.fromEntries(fields.map((field) => [field.name, field.value])), ...saved });
+
+// Each page is saved on the server for this institution only. The form opens once the saved values
+// are here, so nobody saves the empty ones over them.
 export default function SettingsForm({ config }) {
-  const [formData, setFormData] = useState(() =>
-    Object.fromEntries(
-      config.fields.map((field) => [field.name, field.value])
-    )
-  );
+  const [formData, setFormData] = useState(() => startOf(config.fields));
 
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
@@ -31,11 +30,11 @@ export default function SettingsForm({ config }) {
       .then((result) => {
         if (!isCurrent) return;
         setServer(result);
-        setFormData((previous) => ({ ...previous, ...result.data }));
+        setFormData(startOf(config.fields, result.data));
       })
       .catch((err) => isCurrent && setServer({ error: err.message, notes: [] }));
     return () => { isCurrent = false; };
-  }, [config.section]);
+  }, [config]);
 
   const handleChange = (name, value) => {
     setFormData((prev) => ({
@@ -117,7 +116,9 @@ export default function SettingsForm({ config }) {
       return (
         <textarea
           rows={4}
-          value={formData[field.name]}
+          aria-label={field.label}
+          placeholder={field.placeholder}
+          value={formData[field.name] ?? ""}
           onChange={(e) =>
             handleChange(field.name, e.target.value)
           }
@@ -167,6 +168,8 @@ export default function SettingsForm({ config }) {
     return (
       <input
         type={field.type || "text"}
+        aria-label={field.label}
+        placeholder={field.placeholder}
         value={formData[field.name] ?? ""}
         onChange={(e) =>
           handleChange(field.name, e.target.value)
@@ -194,7 +197,9 @@ export default function SettingsForm({ config }) {
       )}
       {server?.error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">Could not load saved settings: {server.error}</p>}
 
-      {!server?.managedElsewhere && (
+      {!server && <p role="status" className="text-sm text-slate-500">Loading...</p>}
+
+      {server && !server.error && !server.managedElsewhere && (
       <form
         onSubmit={handleSubmit}
         className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6"
@@ -229,19 +234,12 @@ export default function SettingsForm({ config }) {
           <button
             type="button"
             onClick={() => {
-              setFormData(
-                Object.fromEntries(
-                  config.fields.map((field) => [
-                    field.name,
-                    field.value,
-                  ])
-                )
-              );
+              setFormData(startOf(config.fields, server.data));
               setMessage("");
             }}
             className="rounded-lg border border-slate-200 px-5 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
           >
-            Reset
+            Undo changes
           </button>
 
           <button

@@ -1,14 +1,6 @@
+import { Suspense } from "react";
+import Builder from "./Builder";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function CustomReportBuilderPage() {
-  return (
-    <ReportList
-      config={{
-        ...reportPages.customReportBuilder,
-        mode: "builder",
-      }}
-    />
-  );
+export default function Page() {
+  return <Suspense fallback={null}><Builder /></Suspense>;
 }

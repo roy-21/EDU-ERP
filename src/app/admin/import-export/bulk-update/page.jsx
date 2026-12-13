@@ -1,9 +1,7 @@
+import { Suspense } from "react";
+import { ImportDesk } from "@/components/erp/ImportParts";
+import StatusDesk from "./StatusDesk";
 
-import ImportExportList from "../_components/ImportExportList";
-import { importExportPages } from "../_components/importExportData";
-
-export default function BulkUpdatePage() {
-  return (
-    <ImportExportList config={importExportPages.update} mode="bulk" />
-  );
+export default function Page() {
+  return <Suspense fallback={null}><ImportDesk mode="UPDATE" title="Change Many Records" subtitle="Download the list, change it in Excel and send it back."><StatusDesk /></ImportDesk></Suspense>;
 }

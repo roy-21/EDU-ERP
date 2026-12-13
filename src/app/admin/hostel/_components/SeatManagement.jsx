@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { AllocationForm, VacateForm } from "./AllocationForms";
@@ -152,6 +153,7 @@ export function SeatRentForm({ seat, onClose, onSaved }) {
 }
 
 function SeatDetails({ seat, onClose }) {
+  const w = useWords();
   const { has } = useHostelPermissions();
   return (
     <ViewModal title={`Seat ${seat.seatNumber}, Room ${seat.roomNumber}`} onClose={onClose}>
@@ -173,7 +175,7 @@ function SeatDetails({ seat, onClose }) {
       <div className="flex gap-4 text-sm">
         <Link href={`/admin/hostel/rooms/${seat.roomId}`} className={linkButton}>Open room</Link>
         {seat.allocationId && has("view_due_rent", "manage_payments") && (
-          <Link href={`/admin/hostel/ledger/${seat.allocationId}`} className={linkButton}>Open student record</Link>
+          <Link href={`/admin/hostel/ledger/${seat.allocationId}`} className={linkButton}>{w("Open student record")}</Link>
         )}
       </div>
     </ViewModal>
@@ -181,6 +183,7 @@ function SeatDetails({ seat, onClose }) {
 }
 
 export default function SeatManagement() {
+  const w = useWords();
   const { data, error: loadError, isLoading, reload } = useHostelData(hostelService.getSeats);
   const [search, setSearch] = useState("");
   const [hostelFilter, setHostelFilter] = useState("All");
@@ -231,7 +234,7 @@ export default function SeatManagement() {
             aria-label="Search seats"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by room, hostel, student..."
+            placeholder={w("Search by room, hostel, student...")}
             className={`w-full md:max-w-md ${filterClass}`}
           />
           <select

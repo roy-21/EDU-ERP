@@ -16,6 +16,10 @@ export interface AuthenticatedUser {
   modules: string[];
   linkedType?: string | null;
   linkedId?: string | null;
+  // The kind of subscriber: EDUCATION, ACCOMMODATION (a hostel on its own) or OTHER.
+  tenantType?: string;
+  tenantKind?: string;
+  institutionName?: string | null;
 }
 
 declare global {
@@ -88,6 +92,9 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
       modules: principal.modules,
       linkedType: principal.linkedType,
       linkedId: principal.linkedId,
+      tenantType: principal.tenantType,
+      tenantKind: principal.tenantKind,
+      institutionName: principal.tenantName,
     };
     req.institutionId = principal.institutionId;
     if (principal.mustChangePassword && req.path !== "/auth/me") {

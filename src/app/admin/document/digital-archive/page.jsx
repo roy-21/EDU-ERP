@@ -1,7 +1,5 @@
-
-import DocumentList from "../_components/DocumentList";
-import { documentPages } from "../_components/documentData";
+import DocumentDesk from "@/components/erp/DocumentDesk";
 
 export default function DigitalArchivePage() {
-  return <DocumentList config={documentPages.digitalArchive} />;
+  return <DocumentDesk path="/admin/document/digital-archive" title="Archive" subtitle="Documents no longer in use. They can be brought back, or deleted for good." kinds={["STUDENT", "TEACHER", "DEPARTMENT", "OFFICE"]} archived />;
 }

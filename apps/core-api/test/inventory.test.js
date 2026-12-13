@@ -273,6 +273,9 @@ test("inventory: dashboard, alerts and all-or-nothing import", live(async () => 
   assert.strictEqual(ok(await ctx.call("GET", "/inventory/items?search=Stapler"), 200).length, 0, "nothing imported when a row is bad");
   const dup = await ctx.call("POST", "/inventory/items/import", { items: [{ name: "Stapler", sku: "STP-1" }, { name: "Stapler 2", sku: "stp-1" }] });
   assert.strictEqual(dup.status, 409);
+  // PostgreSQL refuses a zero byte: the row is named, in words that say nothing about the database.
+  const refused = await ctx.call("POST", "/inventory/items/import", { items: [{ name: "Stapler", sku: "STP-1" }, { name: "Pins\u0000", sku: "STP-2" }] });
+  assert.deepStrictEqual([refused.status, refused.error], [400, "Row 2: one of its values cannot be saved. Check its numbers, dates and the length of its text."]);
   assert.strictEqual(ok(await ctx.call("POST", "/inventory/items/import", { items: [{ name: "Stapler", sku: "STP-1" }, { name: "Pins", sku: "STP-2", openingQuantity: 10, storeId: central.id }] })).imported, 2);
   assert.strictEqual(ok(await ctx.call("GET", "/inventory/lookup?code=stp-2"), 200).item.onHand, 10);
 }));

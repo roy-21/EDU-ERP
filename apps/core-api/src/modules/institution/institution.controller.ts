@@ -2,8 +2,25 @@ import { Router, Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "../../database/db";
 import { requirePermissionKey } from "../../middleware/auth.middleware";
+import { route, send } from "../hostel/hostel.common";
+import { actorOf } from "../identity/identity.controller";
+import { institutionProfileService } from "./profile.service";
 
 export const institutionRouter = Router();
+
+// The institution's profile: location, ownership, levels and infrastructure (see profile.service).
+institutionRouter.get("/institution/profile", requirePermissionKey("institution.read"), route(async (req, res) => {
+  send(res, 200, await institutionProfileService.get(req.institutionId as string));
+}));
+institutionRouter.get("/institution/profile/places", requirePermissionKey("institution.read"), route(async (_req, res) => {
+  send(res, 200, institutionProfileService.places());
+}));
+institutionRouter.get("/institution/profile/history", requirePermissionKey("institution.read"), route(async (req, res) => {
+  send(res, 200, await institutionProfileService.history(req.institutionId as string));
+}));
+institutionRouter.put("/institution/profile", requirePermissionKey("institution.update"), route(async (req, res) => {
+  send(res, 200, await institutionProfileService.save(actorOf(req), req.body));
+}));
 
 // Campuses
 institutionRouter.get("/campuses", requirePermissionKey("institution.read"), (req: Request, res: Response): void => {

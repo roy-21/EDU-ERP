@@ -4,8 +4,10 @@ import { newId, toIso, toMoney } from "../hostel/hostel.common";
 import { nextNumber } from "../hostel/hostel-billing.service";
 import { Actor, audit } from "../identity/identity.service";
 import { amount, code, date, fail, inTx, oneOf, text, todayBd } from "../academics/academics.common";
+import { waiveNewInvoice } from "../scholarship/awards.service";
+import { FEE_CATEGORIES } from "./finance.categories";
 
-export const FEE_CATEGORIES = ["TUITION", "ADMISSION", "EXAM", "LAB", "LIBRARY", "TRANSPORT", "DEVELOPMENT", "FINE", "OTHER"] as const;
+export { FEE_CATEGORIES };
 export const FEE_FREQUENCIES = ["ONE_TIME", "PER_TERM", "MONTHLY", "YEARLY"] as const;
 export const PAYMENT_METHODS = ["CASH", "BANK", "BKASH", "NAGAD", "ROCKET", "CARD", "CHEQUE", "OTHER"] as const;
 const ADJUSTMENT_KINDS = ["WAIVER", "DISCOUNT", "FINE"] as const;
@@ -183,7 +185,7 @@ const PAYMENT_SELECT = `SELECT p.*, i.invoice_number, i.title, i.student_no, i.s
 
 type Item = { feeHeadId: string | null; description: string; amount: number };
 
-const insertInvoice = async (tx: PoolClient, actor: Actor, student: any, input: { title: string; dueDate: string; issuedOn: string; items: Item[] }) => {
+export const insertInvoice = async (tx: PoolClient, actor: Actor, student: any, input: { title: string; dueDate: string; issuedOn: string; items: Item[] }) => {
   const id = newId();
   const total = Math.round(input.items.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
   await tx.query(
@@ -199,7 +201,7 @@ const insertInvoice = async (tx: PoolClient, actor: Actor, student: any, input: 
   return { id, total };
 };
 
-const STUDENT_SELECT = `SELECT s.id, s.student_no, s.full_name, s.program_id, s.status, p.name AS program_name
+export const STUDENT_SELECT = `SELECT s.id, s.student_no, s.full_name, s.program_id, s.status, p.name AS program_name
   FROM acad_students s JOIN acad_programs p ON p.id = s.program_id`;
 
 const titleAndDates = (body: any) => {
@@ -264,6 +266,7 @@ export const invoicesService = {
         items.push({ feeHeadId, description, amount: amount(line?.amount, `Line ${index + 1} amount`) });
       }
       const { id, total } = await insertInvoice(tx, actor, student, { ...base, items });
+      await waiveNewInvoice(tx, actor, student.id, id, base.issuedOn);
       await audit(tx, actor, "finance.invoice.create", "invoice", id, `Invoiced ${student.student_no} ${total} for "${base.title}".`);
       return id;
     }).then((id) => this.get(actor.institutionId, id));
@@ -300,50 +303,55 @@ export const invoicesService = {
       )).rows.map((row: any) => row.student_id));
       let created = 0;
       let total = 0;
+      let waived = 0;
       const skipped: string[] = [];
       for (const student of students) {
         if (already.has(student.id)) { skipped.push(student.student_no); continue; }
         const items = heads.map((head: any) => ({ feeHeadId: head.id, description: head.name, amount: rateOf(head, student.program_id) }));
         if (items.every((item: Item) => item.amount === 0)) { skipped.push(student.student_no); continue; }
         const result = await insertInvoice(tx, actor, student, { ...base, items });
+        waived += await waiveNewInvoice(tx, actor, student.id, result.id, base.issuedOn);
         created += 1;
         total += result.total;
       }
       await audit(tx, actor, "finance.invoice.generate", "invoice", "", `Generated ${created} invoices "${base.title}" totalling ${total}; skipped ${skipped.length}.`);
-      return { created, skipped: skipped.length, skippedStudents: skipped.slice(0, 50), total: Math.round(total * 100) / 100 };
+      return { created, skipped: skipped.length, skippedStudents: skipped.slice(0, 50), total: Math.round(total * 100) / 100, waived: Math.round(waived * 100) / 100 };
     });
   },
 
-  async cancel(actor: Actor, id: string, body: any) {
+  cancel(actor: Actor, id: string, body: any) {
+    return inTx((tx) => this.cancelIn(tx, actor, id, body)).then(() => this.get(actor.institutionId, id));
+  },
+  // The same inside someone else's transaction, such as the approval of a request.
+  async cancelIn(tx: PoolClient, actor: Actor, id: string, body: any) {
     const reason = text(body?.reason, "Reason", 500, true);
-    return inTx(async (tx) => {
-      const { rows } = await tx.query("SELECT * FROM fin_invoices WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
-      if (!rows[0]) fail(404, "Invoice not found.");
-      if (rows[0].status === "CANCELLED") fail(409, "This invoice is already cancelled.");
-      const paid = await tx.query("SELECT 1 FROM fin_payments WHERE invoice_id = $1 AND status = 'CONFIRMED' LIMIT 1", [id]);
-      if (paid.rows[0]) fail(409, "This invoice has payments. Reverse them before cancelling.");
-      await tx.query("UPDATE fin_invoices SET status = 'CANCELLED', cancel_reason = $2 WHERE id = $1", [id, reason]);
-      await audit(tx, actor, "finance.invoice.cancel", "invoice", id, `Cancelled ${rows[0].invoice_number}. Reason: ${reason}`);
-    }).then(() => this.get(actor.institutionId, id));
+    const { rows } = await tx.query("SELECT * FROM fin_invoices WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
+    if (!rows[0]) fail(404, "Invoice not found.");
+    if (rows[0].status === "CANCELLED") fail(409, "This invoice is already cancelled.");
+    const paid = await tx.query("SELECT 1 FROM fin_payments WHERE invoice_id = $1 AND status = 'CONFIRMED' LIMIT 1", [id]);
+    if (paid.rows[0]) fail(409, "This invoice has payments. Reverse them before cancelling.");
+    await tx.query("UPDATE fin_invoices SET status = 'CANCELLED', cancel_reason = $2 WHERE id = $1", [id, reason]);
+    await audit(tx, actor, "finance.invoice.cancel", "invoice", id, `Cancelled ${rows[0].invoice_number}. Reason: ${reason}`);
   },
 
   // Waivers and discounts lower what is owed, never below what is already paid. Fines raise it.
-  async adjust(actor: Actor, id: string, body: any) {
+  adjust(actor: Actor, id: string, body: any) {
+    return inTx((tx) => this.adjustIn(tx, actor, id, body)).then(() => this.get(actor.institutionId, id));
+  },
+  async adjustIn(tx: PoolClient, actor: Actor, id: string, body: any) {
     const kind = oneOf(body?.kind, "Kind", ADJUSTMENT_KINDS);
     const value = amount(body?.amount, "Amount", 0.01);
     const reason = text(body?.reason, "Reason", 500, true);
-    return inTx(async (tx) => {
-      const locked = await tx.query("SELECT id FROM fin_invoices WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
-      if (!locked.rows[0]) fail(404, "Invoice not found.");
-      const { rows } = await tx.query("SELECT * FROM fin_invoice_balances WHERE id = $1", [id]);
-      const invoice = rows[0];
-      if (invoice.status === "CANCELLED") fail(409, "This invoice is cancelled.");
-      const signed = kind === "FINE" ? value : -value;
-      if (toMoney(invoice.amount_due) + signed < toMoney(invoice.paid_amount)) fail(400, "That would make the invoice owe less than has already been paid.");
-      await tx.query("INSERT INTO fin_adjustments (id, institution_id, invoice_id, kind, amount, reason, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        [newId(), actor.institutionId, id, kind, signed, reason, actor.email]);
-      await audit(tx, actor, "finance.invoice.adjust", "invoice", id, `${kind} of ${value} on ${invoice.invoice_number}. Reason: ${reason}`);
-    }).then(() => this.get(actor.institutionId, id));
+    const locked = await tx.query("SELECT id FROM fin_invoices WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
+    if (!locked.rows[0]) fail(404, "Invoice not found.");
+    const { rows } = await tx.query("SELECT * FROM fin_invoice_balances WHERE id = $1", [id]);
+    const invoice = rows[0];
+    if (invoice.status === "CANCELLED") fail(409, "This invoice is cancelled.");
+    const signed = kind === "FINE" ? value : -value;
+    if (toMoney(invoice.amount_due) + signed < toMoney(invoice.paid_amount)) fail(400, "That would make the invoice owe less than has already been paid.");
+    await tx.query("INSERT INTO fin_adjustments (id, institution_id, invoice_id, kind, amount, reason, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+      [newId(), actor.institutionId, id, kind, signed, reason, actor.email]);
+    await audit(tx, actor, "finance.invoice.adjust", "invoice", id, `${kind} of ${value} on ${invoice.invoice_number}. Reason: ${reason}`);
   },
 };
 
@@ -404,15 +412,16 @@ export const paymentsService = {
   },
 
   async reverse(actor: Actor, id: string, body: any) {
-    const reason = text(body?.reason, "Reason", 500, true);
-    await inTx(async (tx) => {
-      const { rows } = await tx.query("SELECT * FROM fin_payments WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
-      if (!rows[0]) fail(404, "Payment not found.");
-      if (rows[0].status === "REVERSED") fail(409, "This payment is already reversed.");
-      await tx.query("UPDATE fin_payments SET status = 'REVERSED', reversed_at = NOW(), reversed_by = $2, reversal_reason = $3 WHERE id = $1", [id, actor.email, reason]);
-      await audit(tx, actor, "finance.payment.reverse", "payment", id, `Reversed receipt ${rows[0].receipt_number} of ${toMoney(rows[0].amount)}. Reason: ${reason}`);
-    });
+    await inTx((tx) => this.reverseIn(tx, actor, id, body));
     return this.get(actor.institutionId, id);
+  },
+  async reverseIn(tx: PoolClient, actor: Actor, id: string, body: any) {
+    const reason = text(body?.reason, "Reason", 500, true);
+    const { rows } = await tx.query("SELECT * FROM fin_payments WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
+    if (!rows[0]) fail(404, "Payment not found.");
+    if (rows[0].status === "REVERSED") fail(409, "This payment is already reversed.");
+    await tx.query("UPDATE fin_payments SET status = 'REVERSED', reversed_at = NOW(), reversed_by = $2, reversal_reason = $3 WHERE id = $1", [id, actor.email, reason]);
+    await audit(tx, actor, "finance.payment.reverse", "payment", id, `Reversed receipt ${rows[0].receipt_number} of ${toMoney(rows[0].amount)}. Reason: ${reason}`);
   },
 };
 

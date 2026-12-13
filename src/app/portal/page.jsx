@@ -7,6 +7,26 @@ import { portalApi } from "@/lib/identityServices";
 import { ProtectedImage } from "@/app/admin/hostel/_components/hostelViews";
 import AssistantChat from "@/components/assistant/AssistantChat";
 import VoiceCall from "@/components/assistant/VoiceCall";
+import LeaveSection from "./LeaveSection";
+import RequestsSection from "./RequestsSection";
+import RecordSection from "./RecordSection";
+import PortfolioSection from "./PortfolioSection";
+import ClassroomSection from "./ClassroomSection";
+import LmsSection from "./LmsSection";
+import ExamSection from "./ExamSection";
+import PapersSection from "./PapersSection";
+import ScholarshipSection from "./ScholarshipSection";
+import TransportSection from "./TransportSection";
+import VotingSection from "./VotingSection";
+import IdCardSection from "./IdCardSection";
+import FeedbackSection from "./FeedbackSection";
+import LibrarySection from "./LibrarySection";
+import ResearchSection from "./ResearchSection";
+import ChildSection from "./ChildSection";
+import FeesSection from "./FeesSection";
+import ComplaintsSection from "./ComplaintsSection";
+import SchoolSection from "./SchoolSection";
+import NotificationBell from "@/components/NotificationBell";
 import { DataTable, ErrorBanner, StatusBadge, formatDateTime, friendlyError, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 
 // A guardian with no linked student gets 404s for bills and meals; that is shown as a message.
@@ -66,12 +86,89 @@ function MealCard({ meal, order, canBook, student, onDone, onError }) {
   );
 }
 
+// A guardian's chosen child is kept for this browser tab, so a reload does not ask again.
+const CHILD_KEY = "portal_child";
+const rememberedChild = () => {
+  try {
+    return typeof window === "undefined" ? "" : sessionStorage.getItem(CHILD_KEY) || "";
+  } catch {
+    return "";
+  }
+};
+// A notification link opens a child, a tab and a teacher: /portal?student=..&tab=messages&teacher=..
+// or a complaint: /portal?student=..&tab=complaints&complaint=.., or a school message or meeting: /portal?tab=school&message=..
+const linkParams = () => {
+  try {
+    return typeof window === "undefined" ? {} : Object.fromEntries(new URLSearchParams(window.location.search));
+  } catch {
+    return {};
+  }
+};
+const rememberChild = (id) => {
+  try {
+    if (id) sessionStorage.setItem(CHILD_KEY, id);
+    else sessionStorage.removeItem(CHILD_KEY);
+  } catch {
+    // Without storage the guardian is asked again after a reload.
+  }
+};
+
+// A guardian with more than one child chooses whose records to open.
+function ChildPicker({ me, onPick }) {
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5">
+      <div>
+        <h2 className="text-lg font-bold text-slate-800">Choose your child</h2>
+        <p className="text-sm text-slate-600">{me.wards.length} children are linked to your account. You can switch at any time from the top of the page.</p>
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {me.wards.map((ward) => (
+          <button key={ward.studentId} onClick={() => onPick(ward.studentId)} className="rounded-xl border border-slate-200 p-4 text-left hover:border-blue-400 hover:bg-blue-50">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-lg font-bold text-blue-800" aria-hidden="true">{ward.name.charAt(0)}</span>
+            <span className="mt-2 block font-semibold text-slate-900">{ward.name}</span>
+            <span className="block text-sm text-slate-500">{ward.studentId}{ward.relationship ? ` · you are the ${ward.relationship.toLowerCase()}` : ""}</span>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function StudentPortal() {
   const [allowed, setAllowed] = useState(null);
-  const [student, setStudent] = useState("");
+  const [link] = useState(linkParams);
+  const [student, setStudentState] = useState(() => linkParams().student || rememberedChild());
+  const setStudent = (id) => {
+    rememberChild(id);
+    setStudentState(id);
+  };
+  // Keep the child from a link, then tidy the address so a reload does not reopen the link.
+  useEffect(() => {
+    if (link.student) rememberChild(link.student);
+    if (window.location.search) window.history.replaceState(null, "", "/portal");
+  }, [link]);
+  // The part a link names loads a moment later, so look for it until it is there.
+  useEffect(() => {
+    if (!["exams", "certificates", "scholarships", "voting", "transport", "feedback"].includes(link.tab)) return undefined;
+    let tries = 0;
+    const timer = setInterval(() => {
+      const part = document.getElementById(link.tab);
+      tries += 1;
+      if (part) part.scrollIntoView({ block: "start" });
+      if (part || tries > 40) clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [link]);
   const loadAll = useCallback(
-    () => Promise.all([portalApi.me(student || undefined), orNull(portalApi.invoices(student || undefined)), orNull(portalApi.meals(student || undefined)), orNull(portalApi.academics(student || undefined)),
-      orNull(portalApi.fees(student || undefined)), orNull(portalApi.notices()), orNull(portalApi.library(student || undefined))]),
+    () => Promise.all([portalApi.me(student || undefined).catch((err) => {
+      // A remembered child who is not this account's (another guardian signed in on this tab).
+      if (student && /not linked/.test(err.message)) {
+        rememberChild("");
+        return portalApi.me();
+      }
+      throw err;
+    }), orNull(portalApi.invoices(student || undefined)), orNull(portalApi.meals(student || undefined)), orNull(portalApi.academics(student || undefined)),
+      orNull(portalApi.fees(student || undefined)), orNull(portalApi.notices())]),
     [student]
   );
   const { data, error, reload } = useData(loadAll);
@@ -116,9 +213,14 @@ export default function StudentPortal() {
   };
 
   if (!allowed) return null;
-  const [me, bills, meals, academics, fees, notices, loans] = data || [];
+  const [me, bills, meals, academics, fees, notices] = data || [];
   const popup = (notices || []).find((item) => item.display === "POPUP" && !dismissed.includes(item.id));
   const board = (notices || []).filter((item) => item.display === "BOARD");
+  // Someone to show: a student, or a guardian with at least one linked ward.
+  const people = Boolean(me) && (!me.isGuardian || me.wards.length > 0);
+  // Several children and none chosen yet in this tab: ask first.
+  const mustPick = Boolean(me?.isGuardian) && (me?.wards?.length || 0) > 1 && (!student || !me.wards.some((ward) => ward.studentId === student));
+  const has = (moduleId) => people && Boolean(me.modules?.includes(moduleId));
   const orders = (meals?.orders || []).filter((item) => item.status === "Confirmed");
 
   return (
@@ -126,7 +228,7 @@ export default function StudentPortal() {
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
           <div className="min-w-0 flex-1">
-            <p className="text-xs uppercase tracking-wide text-slate-500">{me?.isGuardian ? "Guardian Portal" : "Student Portal"}</p>
+            <p className="text-xs uppercase tracking-wide text-slate-500">{me?.isGuardian ? "Guardian Portal" : me?.tenantKind === "ACCOMMODATION" ? "Resident Portal" : "Student Portal"}</p>
             <h1 className="text-lg font-bold text-slate-800">{!me ? "Loading..." : me.isGuardian ? me.fullName : `${me.fullName} (${me.studentId})`}</h1>
             {me?.isGuardian && me.wards.length > 0 && (
               <label className="mt-1 flex min-w-0 items-center gap-2 text-sm text-slate-600">
@@ -137,7 +239,11 @@ export default function StudentPortal() {
               </label>
             )}
           </div>
-          <button onClick={() => authService.logout()} className={secondaryButton}>Sign Out</button>
+          <div className="flex items-center gap-2">
+            {me && <NotificationBell emailSettings={Boolean(me.isGuardian)} />}
+            <Link href="/portal/security" className={secondaryButton}>Messages and Security</Link>
+            <button onClick={() => { rememberChild(""); authService.logout(); }} className={secondaryButton}>Sign Out</button>
+          </div>
         </div>
       </header>
 
@@ -146,10 +252,13 @@ export default function StudentPortal() {
         {error && <p className="text-sm text-slate-600">If you are staff, use the <Link href="/admin" className="text-blue-700 underline">admin panel</Link>.</p>}
         {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700">{notice}</p>}
 
+        {me && mustPick && <ChildPicker me={me} onPick={setStudent} />}
+        {!mustPick && (
+        <>
         {me?.isGuardian && me.wards.length === 0 && (
           <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">No students are linked to your account yet. Ask the institution office to link your child.</p>
         )}
-        {me && (!me.isGuardian || me.wards.length > 0) && (
+        {me && has("hostel") && (
           <section className="grid grid-cols-1 gap-4 md:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4 md:col-span-2">
               <p className="text-xs text-slate-500">Hostel</p>
@@ -181,6 +290,24 @@ export default function StudentPortal() {
           </section>
         )}
 
+        {me?.isGuardian && has("guardian") && <SchoolSection initialMessage={link.tab === "school" ? link.message : undefined} initialMeeting={link.tab === "school" ? link.meeting : undefined} />}
+        {me && people && me.enrolled && <ChildSection key={`child-${student || me.studentId}`} student={student} me={me} initialTab={link.tab} initialTeacher={link.teacher} />}
+        {/* Each part shows only when the institution has its module (and, for the record, a student record). */}
+        {me && has("classroom") && <ClassroomSection key={`cls-${student || me.studentId}`} student={student} me={me} />}
+        {me && has("lms") && <LmsSection key={`lms-${student || me.studentId}`} student={student} me={me} />}
+        {me && has("teacher") && me.enrolled && !me.isGuardian && <FeedbackSection />}
+        {me && has("examination") && me.enrolled && <ExamSection key={`ex-${student || me.studentId}`} student={student} isGuardian={Boolean(me.isGuardian)} />}
+        {me && people && me.enrolled && <RecordSection key={`rec-${student || me.studentId}`} student={student} />}
+        {me && people && me.enrolled && <PortfolioSection key={`pf-${student || me.studentId}`} student={student} childName={me.isGuardian ? me.wards.find((ward) => ward.studentId === (student || me.studentId))?.name : undefined} />}
+        {me && me.enrolled && has("student") && <IdCardSection key={`idc-${student || me.studentId}`} student={student} />}
+        {me && has("attendance") && <LeaveSection key={student || me.studentId} student={student} me={me} />}
+        {me && (has("application") || has("hostel")) && <RequestsSection key={`rq-${student || me.studentId}`} student={student} me={me} />}
+        {me && me.enrolled && has("scholarship") && <ScholarshipSection key={`sch-${student || me.studentId}`} student={student} />}
+        {me && me.enrolled && (has("certificate") || has("document")) && <PapersSection key={`pap-${student || me.studentId}`} student={student} certificates={has("certificate")} documents={has("document")} />}
+        {me && me.enrolled && has("transport") && <TransportSection key={`trn-${student || me.studentId}`} student={student} />}
+        {me && has("voting") && <VotingSection />}
+        {me && has("objection") && <ComplaintsSection key={`cmp-${student || me.studentId}`} student={student} initialComplaint={link.tab === "complaints" ? link.complaint : undefined} />}
+
         {board.length > 0 && (
           <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
             <h2 className="font-bold text-slate-800">Notices</h2>
@@ -193,48 +320,10 @@ export default function StudentPortal() {
           </section>
         )}
 
-        {fees && (fees.invoices.length > 0 || fees.payments.length > 0) && (
-          <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
-            <div className="flex flex-wrap items-end justify-between gap-2">
-              <h2 className="font-bold text-slate-800">Tuition &amp; Fees</h2>
-              <p className="text-sm text-slate-600">Due <strong className="text-orange-600">{money(fees.totalOutstanding)}</strong>{fees.totalOverdue > 0 && <> · overdue <strong className="text-red-600">{money(fees.totalOverdue)}</strong></>}</p>
-            </div>
-            <p className="text-xs text-slate-500">Pay at the accounts office. Online payment for tuition is not available yet.</p>
-            <DataTable columns={["Invoice", "Title", "Due date", "Amount", "Paid", "Due now", "Status"]} hasRows={fees.invoices.length > 0} emptyMessage="No fee invoices." minWidth="min-w-[640px]">
-              {fees.invoices.map((item) => (
-                <tr key={item.id} className="border-b border-slate-100">
-                  <td className="px-4 py-2 font-mono text-xs">{item.invoiceNumber}</td>
-                  <td className="px-4 py-2">{item.title}</td>
-                  <td className="px-4 py-2">{item.dueDate}</td>
-                  <td className="px-4 py-2">{money(item.amountDue)}</td>
-                  <td className="px-4 py-2">{money(item.paidAmount)}</td>
-                  <td className="px-4 py-2 font-semibold">{money(item.outstanding)}</td>
-                  <td className={`px-4 py-2 font-medium ${item.state === "OVERDUE" ? "text-red-600" : item.state === "PAID" ? "text-green-700" : "text-slate-700"}`}>{item.state.charAt(0) + item.state.slice(1).toLowerCase()}</td>
-                </tr>
-              ))}
-            </DataTable>
-            {fees.payments.length > 0 && (
-              <p className="text-xs text-slate-500">Receipts: {fees.payments.slice(0, 6).map((pay) => `${pay.receiptNumber} (${money(pay.amount)}, ${pay.paidOn})`).join(" · ")}</p>
-            )}
-          </section>
-        )}
+        {fees && (fees.invoices.length > 0 || fees.payments.length > 0) && <FeesSection fees={fees} student={student} />}
 
-        {loans && loans.length > 0 && (
-          <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
-            <h2 className="font-bold text-slate-800">Library</h2>
-            <DataTable columns={["Book", "Issued", "Due", "Returned", "Fine"]} hasRows={loans.length > 0} emptyMessage="" minWidth="min-w-[520px]">
-              {loans.map((loan) => (
-                <tr key={loan.id} className="border-b border-slate-100">
-                  <td className="px-4 py-2">{loan.bookTitle}</td>
-                  <td className="px-4 py-2">{loan.issuedOn}</td>
-                  <td className={`px-4 py-2 ${loan.state === "OVERDUE" ? "font-semibold text-red-600" : ""}`}>{loan.dueOn}{loan.state === "OVERDUE" ? ` (${loan.lateDays} days late)` : ""}</td>
-                  <td className="px-4 py-2">{loan.returnedOn || "—"}</td>
-                  <td className="px-4 py-2">{loan.fineAmount > 0 ? `${money(loan.fineAmount)} · ${loan.fineStatus.toLowerCase()}` : "—"}</td>
-                </tr>
-              ))}
-            </DataTable>
-          </section>
-        )}
+        {me && has("library") && <LibrarySection key={`lib-${student || me.studentId}`} student={student} me={me} />}
+        {me && has("research") && !me.isGuardian && <ResearchSection />}
 
         {(openNotice || popup) && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onClick={() => (openNotice ? setOpenNotice(null) : dismiss(popup?.id))}>
@@ -329,6 +418,8 @@ export default function StudentPortal() {
             ))}
           </div>
         </section>
+        </>
+        )}
       </main>
     </div>
   );

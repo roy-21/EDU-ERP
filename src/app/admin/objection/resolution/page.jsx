@@ -1,7 +1,12 @@
+import CasesPage from "../_components/CasesPage";
 
-import ObjectionList from "../_components/ObjectionList";
-import { objectionPages } from "../_components/objectionData";
-
-export default function ResolutionPage() {
-  return <ObjectionList config={objectionPages.resolution} />;
+export default function ResolutionCentrePage() {
+  return (
+    <CasesPage
+      byDue
+      title="Resolution centre"
+      subtitle="Every case still being handled, of every kind, with what is due first. Overdue cases are marked."
+      empty="Nothing is waiting. Every case is decided."
+    />
+  );
 }

@@ -1,289 +1,93 @@
-
 "use client";
-import { useState } from "react";
 
-const initialCriteria = [
-  {
-    id: 1,
-    name: "Minimum GPA",
-    category: "Academic",
-    condition: "Greater than or equal",
-    value: "3.50",
-    required: true,
-    active: true,
-  },
-  {
-    id: 2,
-    name: "Enrollment Status",
-    category: "Academic",
-    condition: "Must be",
-    value: "Currently Enrolled",
-    required: true,
-    active: true,
-  },
-  {
-    id: 3,
-    name: "Financial Need",
-    category: "Financial",
-    condition: "Monthly Family Income",
-    value: "Below ৳30,000",
-    required: false,
-    active: true,
-  },
-  {
-    id: 4,
-    name: "Attendance Percentage",
-    category: "Academic",
-    condition: "Greater than or equal",
-    value: "75%",
-    required: true,
-    active: true,
-  },
-  {
-    id: 5,
-    name: "Previous Scholarship",
-    category: "Other",
-    condition: "Must be",
-    value: "No Previous Scholarship",
-    required: false,
-    active: false,
-  },
-];
+import { useCallback, useState } from "react";
+import { scholarshipApi } from "@/lib/scholarshipApi";
+import { saveCsv } from "@/lib/paper";
+import { useMe } from "@/lib/useMe";
+import { todayLocal } from "@/components/erp/ExamParts";
+import { RuleList, awardLabel, scholarshipCrumbs } from "@/components/erp/ScholarshipParts";
+import { DataTable, ErrorBanner, FormModal, NoAccess, SystemShell, TextField, filterClass, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+
+const WORDS = { YES: ["Fits every rule", "text-green-800"], CHECK: ["Something to check", "text-amber-800"], NO: ["Does not fit", "text-red-700"] };
+
+function GiveForm({ program, count, onGive, onClose }) {
+  const [form, setForm] = useState({ awardValue: String(program.awardValue), instalments: String(program.instalments), firstOn: todayLocal(), endsOn: "", note: "" });
+  const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
+  const percent = program.awardType === "PERCENT";
+  return (
+    <FormModal title={`Give ${program.name} to ${count} student(s)`} submitLabel={`Give to ${count}`} onSubmit={() => onGive(form)} onClose={onClose}>
+      <TextField id="gv-value" label={percent ? "Percent" : program.awardType === "PAYMENT" ? "Each payment (Tk)" : "Amount (Tk)"} type="number" min="1" value={form.awardValue} onChange={set("awardValue")} />
+      {program.awardType === "PAYMENT" && <><TextField id="gv-inst" label="Monthly payments" type="number" min="1" max="24" value={form.instalments} onChange={set("instalments")} /><TextField id="gv-first" label="First payment on" type="date" value={form.firstOn} onChange={set("firstOn")} /></>}
+      {percent && <TextField id="gv-ends" label="Also on fees billed until" type="date" min={todayLocal()} value={form.endsOn} onChange={set("endsOn")} />}
+      <TextField id="gv-note" label="Note for the record" value={form.note} maxLength={500} onChange={set("note")} />
+      <p className="text-sm text-slate-600 sm:col-span-2">
+        {percent ? "It comes off each unpaid invoice now, and off every fee billed until the date you choose. Without a date, only today's unpaid invoices count." : program.awardType === "AMOUNT" ? "It comes off the unpaid invoices, oldest first. A student without an unpaid invoice cannot get it yet." : "The payments are listed under Awards and payments, to be marked paid there."}
+        {" "}The students are told.
+      </p>
+    </FormModal>
+  );
+}
 
 export default function EligibilityPage() {
-  const [criteria, setCriteria] = useState(initialCriteria);
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    category: "Academic",
-    condition: "Greater than or equal",
-    value: "",
-    required: true,
-  });
-
-  const addCriteria = (e) => {
-    e.preventDefault();
-
-    if (!form.name || !form.value) return;
-
-    setCriteria((prev) => [
-      ...prev,
-      {
-        id: Date.now(),
-        ...form,
-        active: true,
-      },
-    ]);
-
-    setForm({
-      name: "",
-      category: "Academic",
-      condition: "Greater than or equal",
-      value: "",
-      required: true,
-    });
-
-    setShowForm(false);
+  const { can, isReady } = useMe();
+  const { data: programs } = useData(scholarshipApi.programs);
+  const [programId, setProgramId] = useState("");
+  const [search, setSearch] = useState("");
+  const [only, setOnly] = useState("");
+  const [chosen, setChosen] = useState([]);
+  const [giving, setGiving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const current = programId || programs?.find((item) => item.state === "OPEN")?.id || programs?.[0]?.id || "";
+  const load = useCallback(() => (current ? scholarshipApi.candidates(current) : Promise.resolve(null)), [current]);
+  const { data, error, isLoading, reload } = useData(load);
+  if (isReady && !can("scholarship.read")) return <NoAccess />;
+  const fits = (item) => (!only || (only === "APPLIED" ? item.applied : item.qualifies === only)) && (!search || `${item.name} ${item.studentNo}`.toLowerCase().includes(search.toLowerCase()));
+  const rows = (data?.students || []).filter(fits);
+  const open = rows.filter((item) => !item.has);
+  const program = data?.program;
+  const left = program?.seats ? program.seats - program.given : null;
+  const give = async (form) => {
+    const done = await scholarshipApi.give(current, { ...form, studentIds: chosen });
+    setGiving(false);
+    setChosen([]);
+    setNotice(`Given to ${done.given} student(s), ${money(done.total)} so far.`);
+    reload();
   };
-
-  const toggleCriteria = (id) => {
-    setCriteria((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, active: !item.active } : item
-      )
-    );
-  };
-
-  const removeCriteria = (id) => {
-    setCriteria((prev) => prev.filter((item) => item.id !== id));
-  };
-
   return (
-    <div className="p-6 min-h-[calc(100vh-4rem)] bg-slate-50">
-
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">
-            Eligibility Management
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Configure scholarship eligibility requirements
-          </p>
-        </div>
-
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
-        >
-          + Add Criteria
-        </button>
+    <SystemShell title="Who qualifies" subtitle="Each student against the rules of a scholarship, best results first. The committee chooses." crumbs={scholarshipCrumbs}
+      actions={<>
+        <button disabled={!rows.length} onClick={() => saveCsv(`${program?.name}.csv`, ["Student no.", "Name", "Program", "CGPA", "Attendance %", "Family income", "Result", "Has it"], rows.map((item) => [item.studentNo, item.name, item.study, item.cgpa ?? "", item.attendancePercent ?? "", item.income ?? "", WORDS[item.qualifies][0], item.has ? "Yes" : ""]))} className={`${secondaryButton} disabled:opacity-50`}>Save as CSV</button>
+        {can("scholarship.approve") && <button disabled={!chosen.length || program?.state === "DRAFT"} onClick={() => setGiving(true)} className={`${primaryButton} disabled:opacity-50`}>Give to {chosen.length}</button>}
+      </>}>
+      <ErrorBanner message={error} />
+      {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <div className="flex flex-wrap gap-3">
+        <select aria-label="Scholarship" value={current} onChange={(e) => { setProgramId(e.target.value); setChosen([]); }} className={filterClass}>
+          {!programs?.length && <option value="">No scholarship yet</option>}
+          {(programs || []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+        <select aria-label="Show" value={only} onChange={(e) => setOnly(e.target.value)} className={filterClass}>
+          <option value="">Every student</option><option value="YES">Fits every rule</option><option value="CHECK">Something to check</option><option value="NO">Does not fit</option><option value="APPLIED">Applied</option>
+        </select>
+        <input aria-label="Find a student" placeholder="Name or student no." value={search} onChange={(e) => setSearch(e.target.value)} className={filterClass} />
       </div>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {[
-          ["Total Criteria", criteria.length, "bg-blue-50 border-blue-200 text-blue-700"],
-          ["Active", criteria.filter((c) => c.active).length, "bg-green-50 border-green-200 text-green-700"],
-          ["Required", criteria.filter((c) => c.required).length, "bg-orange-50 border-orange-200 text-orange-700"],
-          ["Optional", criteria.filter((c) => !c.required).length, "bg-purple-50 border-purple-200 text-purple-700"],
-        ].map(([label, value, color]) => (
-          <div key={label} className={`p-4 rounded-lg border ${color}`}>
-            <p className="text-xs font-medium opacity-80">{label}</p>
-            <p className="text-2xl font-bold mt-1">{value}</p>
-          </div>
-        ))}
-      </div>
-
-      {showForm && (
-        <form
-          onSubmit={addCriteria}
-          className="bg-white rounded-lg border border-slate-200 p-5 mb-6"
-        >
-          <h2 className="font-bold text-slate-700 mb-4">
-            New Eligibility Criteria
-          </h2>
-
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-            <input
-              required
-              placeholder="Criteria name"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              className="px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-            />
-
-            <select
-              value={form.category}
-              onChange={(e) => setForm({ ...form, category: e.target.value })}
-              className="px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {["Academic", "Financial", "Personal", "Other"].map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-
-            <select
-              value={form.condition}
-              onChange={(e) => setForm({ ...form, condition: e.target.value })}
-              className="px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              {[
-                "Greater than or equal",
-                "Less than or equal",
-                "Must be",
-                "Must not be",
-                "Equal to",
-              ].map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-
-            <input
-              required
-              placeholder="Required value"
-              value={form.value}
-              onChange={(e) => setForm({ ...form, value: e.target.value })}
-              className="px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          <label className="flex items-center gap-2 mt-4 text-sm text-slate-600">
-            <input
-              type="checkbox"
-              checked={form.required}
-              onChange={(e) =>
-                setForm({ ...form, required: e.target.checked })
-              }
-              className="accent-blue-600"
-            />
-            Mandatory criteria
-          </label>
-
-          <div className="flex justify-end gap-2 mt-4">
-            <button
-              type="button"
-              onClick={() => setShowForm(false)}
-              className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm"
-            >
-              Cancel
-            </button>
-
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm"
-            >
-              Save Criteria
-            </button>
-          </div>
-        </form>
-      )}
-
-      <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
-          <h2 className="font-bold text-slate-700">
-            Eligibility Criteria List
-          </h2>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="bg-slate-50">
-                {["Criteria", "Category", "Condition", "Value", "Type", "Status", "Action"].map((heading) => (
-                  <th key={heading} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-100">
-              {criteria.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 text-sm font-medium text-slate-800">
-                    {item.name}
-                  </td>
-
-                  <td className="px-4 py-3 text-sm text-slate-600">
-                    {item.category}
-                  </td>
-
-                  <td className="px-4 py-3 text-xs text-slate-500">
-                    {item.condition}
-                  </td>
-
-                  <td className="px-4 py-3 text-sm font-medium text-slate-700">
-                    {item.value}
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <span className={`px-2 py-1 rounded-full text-xs ${item.required ? "bg-orange-100 text-orange-700" : "bg-slate-100 text-slate-600"}`}>
-                      {item.required ? "Required" : "Optional"}
-                    </span>
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => toggleCriteria(item.id)}
-                      className={`px-2 py-1 rounded-full text-xs font-medium ${item.active ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-500"}`}
-                    >
-                      {item.active ? "Active" : "Inactive"}
-                    </button>
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => removeCriteria(item.id)}
-                      className="text-xs text-red-500 hover:text-red-700"
-                    >
-                      🗑️ Remove
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      {program && <p className="text-sm text-slate-700">{awardLabel(program)}{left !== null ? ` · ${left} of ${program.seats} place(s) left` : ""}{program.state === "DRAFT" ? " · still a draft, open it to give it" : ""}</p>}
+      <section className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["Choose", "Student", "CGPA", "Attendance", "Rules", "Result"]} isLoading={isLoading} hasRows={rows.length > 0} emptyMessage={current ? "No student matches." : "Offer a scholarship first."} minWidth="min-w-[820px]">
+          {rows.map((item) => (
+            <tr key={item.studentId} className="border-b border-slate-100 align-top">
+              <td className="px-4 py-3"><input type="checkbox" aria-label={`Choose ${item.name}`} disabled={Boolean(item.has)} checked={chosen.includes(item.studentId)} onChange={(e) => setChosen(e.target.checked ? [...chosen, item.studentId] : chosen.filter((id) => id !== item.studentId))} /></td>
+              <td className="px-4 py-3"><p className="font-medium text-slate-800">{item.name}</p><p className="text-xs text-slate-500">{item.studentNo}, {item.study}{item.term ? `, ${item.term}` : ""}</p>{item.applied && <p className="text-xs font-medium text-blue-800">Applied</p>}</td>
+              <td className="px-4 py-3 text-slate-700">{item.cgpa?.toFixed(2) ?? "-"}</td>
+              <td className="px-4 py-3 text-slate-700">{item.attendancePercent === null ? "-" : `${item.attendancePercent}%`}</td>
+              <td className="px-4 py-3"><RuleList rules={item.rules} /></td>
+              <td className={`px-4 py-3 font-medium ${WORDS[item.qualifies][1]}`}>{item.has ? <span className="text-slate-700">Has it</span> : WORDS[item.qualifies][0]}{item.other && <span className="block text-xs font-normal text-slate-500">Also has {item.other}</span>}</td>
+            </tr>
+          ))}
+        </DataTable>
+      </section>
+      {can("scholarship.approve") && open.length > 0 && <button onClick={() => setChosen(open.filter((item) => item.qualifies === "YES").slice(0, left ?? undefined).map((item) => item.studentId))} className={secondaryButton}>Choose those who fit every rule{left !== null ? `, up to ${left}` : ""}</button>}
+      {giving && program && <GiveForm program={program} count={chosen.length} onGive={give} onClose={() => setGiving(false)} />}
+    </SystemShell>
   );
 }

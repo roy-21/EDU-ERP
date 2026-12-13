@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import { useCallback, useEffect, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
 import { useHostelPermissions } from "@/lib/hostelPermissions";
@@ -46,6 +47,7 @@ const formatSize = (bytes) =>
   bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
 export function ViewModal({ title, onClose, children, actions, wide = false }) {
+  const w = useWords();
   useEffect(() => {
     const onKey = (event) => event.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -57,12 +59,12 @@ export function ViewModal({ title, onClose, children, actions, wide = false }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-label={w(title)}
         onClick={(event) => event.stopPropagation()}
         className={`my-4 w-full ${wide ? "max-w-5xl" : "max-w-2xl"} rounded-xl bg-white shadow-xl`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
-          <h2 className="text-lg font-bold text-slate-800">{title}</h2>
+          <h2 className="text-lg font-bold text-slate-800">{w(title)}</h2>
           <button onClick={onClose} aria-label="Close" className="text-xl leading-none text-slate-400 hover:text-slate-700">
             ×
           </button>
@@ -75,9 +77,10 @@ export function ViewModal({ title, onClose, children, actions, wide = false }) {
 }
 
 export function Detail({ label, value }) {
+  const w = useWords();
   return (
     <div>
-      <p className="text-xs text-slate-500">{label}</p>
+      <p className="text-xs text-slate-500">{w(label)}</p>
       <p className="mt-1 break-words text-sm font-medium text-slate-800">{value === 0 ? "0" : value || "—"}</p>
     </div>
   );

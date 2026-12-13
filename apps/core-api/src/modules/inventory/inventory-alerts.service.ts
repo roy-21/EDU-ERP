@@ -1,3 +1,4 @@
+import { registerJob, runTracked } from "../monitoring/recorder";
 import { postgresService } from "../../database/postgres";
 import { newId } from "../hostel/hostel.common";
 import { isSmtpConfigured, renderEmailHtml, sendSmtpMail } from "../hostel/hostel-email.service";
@@ -142,13 +143,14 @@ export const runDailyDigests = async (now = Date.now()) => {
 
 // The advisory lock keeps two servers from sending the same digest twice.
 export const startInventoryScheduler = () => {
+  registerJob("inventory-alerts", "Inventory: daily alert emails", JOB_INTERVAL_MS / 1000);
   const tick = () =>
-    postgresService.transaction(async (tx) => {
+    runTracked("inventory-alerts", () => postgresService.transaction(async (tx) => {
       const lock = await tx.query("SELECT pg_try_advisory_xact_lock($1) AS acquired", [JOB_LOCK]);
       if (!lock.rows[0].acquired) return;
       const result = await runDailyDigests();
-      if (result.errors.length) console.warn("[Inventory Alerts]", result.errors.join("; "));
-    }).catch((err) => console.error("[Inventory Alerts] failed:", err.message));
+      if (result.errors.length) throw new Error(result.errors.slice(0, 3).join("; "));
+    })).catch((err) => console.error("[Inventory Alerts] failed:", err.message));
   setTimeout(tick, 60_000).unref();
   setInterval(tick, JOB_INTERVAL_MS).unref();
   console.log("[Inventory Alerts] Daily alert emails are checked every 30 minutes.");

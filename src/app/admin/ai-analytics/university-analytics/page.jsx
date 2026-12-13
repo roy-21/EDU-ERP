@@ -1,7 +1,5 @@
+import { Board } from "@/components/erp/AnalyticsParts";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
-
-export default function UniversityAnalyticsPage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.universityAnalytics} />;
+export default function Page() {
+  return <Board kind="university" title="Whole Institution" subtitle="How months, sessions, years and programs compare." />;
 }

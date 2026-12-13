@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import { useCallback, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
 import { useHostelPermissions } from "@/lib/hostelPermissions";
@@ -36,6 +37,7 @@ const MAX_BYTES = 5 * 1024 * 1024;
 const DOC_LABELS = { PHOTO: "Visitor Photograph (JPG/PNG)", NID: "NID Card (JPG/PNG/PDF)", OTHER: "Other Document (JPG/PNG/PDF)" };
 
 function NewVisitor({ onClose, onSaved }) {
+  const w = useWords();
   const { data: allocations } = useHostelData(hostelService.getAllocations);
   const [search, setSearch] = useState("");
   const [form, setForm] = useState({
@@ -75,11 +77,11 @@ function NewVisitor({ onClose, onSaved }) {
 
   return (
     <FormModal title="New Visitor" submitLabel="Register and Create Ticket" onSubmit={handleSubmit} onClose={onClose}>
-      <p className="text-sm font-semibold text-slate-700 sm:col-span-2">1. Student being visited</p>
+      <p className="text-sm font-semibold text-slate-700 sm:col-span-2">{w("1. Student being visited")}</p>
       <TextField id="host-search" label="Search Student" value={search} onChange={setSearch} placeholder="Name, ID, phone, room or seat" wide />
       <Field id="host-select" label="Student *" wide>
         <select id="host-select" value={form.allocationId} onChange={(event) => setValue("allocationId")(event.target.value)} className={inputClass} size={Math.min(6, Math.max(2, matches.length + 1))}>
-          <option value="">Select a student...</option>
+          <option value="">{w("Select a student...")}</option>
           {matches.map((item) => (
             <option key={item.id} value={item.id}>
               {item.studentName} ({item.studentId}) · {item.roomLabel}, seat {item.seatNumber}
@@ -265,6 +267,7 @@ function TicketLookup({ onOpen }) {
 }
 
 export default function VisitorManagement() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const { data, error: loadError, isLoading, reload } = useHostelData(hostelService.getVisitors);
   const [creating, setCreating] = useState(false);
@@ -310,7 +313,7 @@ export default function VisitorManagement() {
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <ErrorBanner message={loadError} />
         <div className="mb-4 flex flex-col gap-3 md:flex-row">
-          <input aria-label="Search visitors" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search ticket, visitor, student..." className={`w-full md:max-w-md ${filterClass}`} />
+          <input aria-label="Search visitors" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={w("Search ticket, visitor, student...")} className={`w-full md:max-w-md ${filterClass}`} />
           <input type="date" aria-label="Filter by visit date" value={dateFilter} onChange={(event) => setDateFilter(event.target.value)} className={filterClass} />
           <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className={filterClass}>
             <option value="All">All Status</option>

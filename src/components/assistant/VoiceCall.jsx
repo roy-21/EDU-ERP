@@ -6,7 +6,7 @@ import { friendlyError, useData } from "@/components/erp/ui";
 import { AnswerStatus } from "./AssistantChat";
 
 // A website voice call with the assistant. Press the microphone, speak, press again: the
-// recording goes to the Core ERP, which has voice-api turn it into text, answers it the same way
+// recording goes to the CERIMS core-api, which has voice-api turn it into text, answers it the same way
 // as a typed question, and sends back the answer as text and speech.
 
 const MAX_SECONDS = 60;

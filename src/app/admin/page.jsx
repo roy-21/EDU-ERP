@@ -1,158 +1,92 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
-import {
-  Users,
-  GraduationCap,
-  ClipboardCheck,
-  Wallet,
-  BrainCircuit,
-  ShieldCheck,
-  Building2,
-  TrendingUp,
-  ArrowRight,
-  Sparkles,
-  RefreshCw
-} from "lucide-react";
-import { overviewService } from "@/lib/erpServices";
+import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import api from "@/lib/api";
+import { useData } from "@/components/erp/ui";
+
+// Home after signing in: one card per module the institution subscribes to and this person may open,
+// with live figures. A hostel on its own sees its hostel; a school sees its students, fees and classes.
+const KIND_LABEL = { EDUCATION: "Education", ACCOMMODATION: "Accommodation", OTHER: "" };
+const TONE = { warn: "text-amber-700", good: "text-emerald-700" };
+const loadSummary = () => api.get("/dashboard/summary");
 
 export default function AdminDashboardPage() {
-  const [kpiData, setKpiData] = useState({
-    totalStudents: 3842,
-    totalTeachers: 186,
-    totalRevenue: 24800000,
-    attendanceAverage: 94.6,
-    currency: "BDT",
-    systemName: "NextGen Institutional ERP"
-  });
-  const [loading, setLoading] = useState(false);
-  const [connected, setConnected] = useState(false);
-
-  const fetchKPIs = async () => {
-    try {
-      setLoading(true);
-      const data = await overviewService.getKPIs();
-      setKpiData(data);
-      setConnected(true);
-    } catch (err) {
-      console.warn("Using fallback KPI data:", err.message);
-      setConnected(false);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchKPIs();
-  }, []);
-
-  const kpiCards = [
-    { title: "Total Students", value: kpiData.totalStudents.toLocaleString(), change: "+12.4%", icon: Users, color: "text-blue-600 bg-blue-50" },
-    { title: "Active Teachers", value: kpiData.totalTeachers.toLocaleString(), change: "+4.1%", icon: GraduationCap, color: "text-purple-600 bg-purple-50" },
-    { title: "Fee Collection", value: `${kpiData.currency === "BDT" ? "৳" : "$"} ${(kpiData.totalRevenue / 1000000).toFixed(1)}M`, change: "+18.2%", icon: Wallet, color: "text-emerald-600 bg-emerald-50" },
-    { title: "Attendance Today", value: `${kpiData.attendanceAverage}%`, change: "+1.8%", icon: ClipboardCheck, color: "text-amber-600 bg-amber-50" },
-  ];
-
-  const quickNav = [
-    { title: "Student Directory", href: "/admin/student/information", icon: Users, desc: "Manage student profiles and enrollment" },
-    { title: "Fee Structures", href: "/admin/finance/fee-structure", icon: Wallet, desc: "Tuition heads, invoices and billing" },
-    { title: "Examinations", href: "/admin/examination/exam-schedule", icon: ClipboardCheck, desc: "Exam schedules and mark sheets" },
-    { title: "AI Analytics", href: "/admin/ai-analytics/predictions", icon: BrainCircuit, desc: "Dropout risks and performance AI" },
-    { title: "System Settings", href: "/admin/settings/general", icon: ShieldCheck, desc: "Institution profile and gateway setup" },
-    { title: "Classrooms", href: "/admin/classroom/schedules", icon: Building2, desc: "Timetables and room allocations" },
-  ];
-
+  const { data, error, isLoading, reload } = useData(loadSummary);
+  const institution = data?.institution;
   return (
     <div className="space-y-6">
-      {/* Welcome Banner */}
-      <div className="rounded-2xl bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-800 p-6 lg:p-8 text-white shadow-lg">
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="rounded-2xl bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-800 p-6 text-white shadow-lg lg:p-8">
+        <div className="flex flex-col items-start justify-between gap-4 md:flex-row md:items-center">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/20 px-3 py-1 text-xs font-semibold backdrop-blur-md">
-              <Sparkles className="h-3.5 w-3.5" /> Next-Gen Enterprise ERP
-            </div>
-            <h1 className="mt-3 text-2xl lg:text-3xl font-extrabold tracking-tight">
-              {kpiData.systemName}
-            </h1>
-            <p className="mt-1 text-blue-100 text-sm max-w-2xl">
-              Centralized institutional dashboard connected to Core ERP Backend (Port 4000) managing 32 modular microservices.
+            <p className="text-xs font-semibold uppercase tracking-wider text-blue-100">
+              {institution ? [institution.type, KIND_LABEL[institution.kind]].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join(" · ") : "Dashboard"}
             </p>
-            <div className="mt-3 flex items-center gap-3 text-xs">
-              <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold ${
-                connected ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/40" : "bg-amber-500/20 text-amber-200 border border-amber-400/40"
-              }`}>
-                <span className={`h-2 w-2 rounded-full ${connected ? "bg-emerald-400 animate-pulse" : "bg-amber-400"}`}></span>
-                {connected ? "Core ERP Backend Live (Port 4000)" : "Core ERP Backend Ready"}
-              </span>
-              <button
-                onClick={fetchKPIs}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white transition"
-              >
-                <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} /> Sync
-              </button>
-            </div>
+            <h1 className="mt-2 text-2xl font-extrabold tracking-tight lg:text-3xl">{institution?.name || "Welcome"}</h1>
+            <p className="mt-1 max-w-2xl text-sm text-blue-100">
+              {data ? `${data.cards.length} module${data.cards.length === 1 ? "" : "s"} you can open. Figures are live.` : "Loading your modules..."}
+            </p>
           </div>
-          <Link
-            href="/admin/settings/general"
-            className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-blue-800 shadow transition-all hover:bg-blue-50"
-          >
-            System Settings <ArrowRight className="h-4 w-4" />
-          </Link>
+          <button onClick={reload} className="inline-flex items-center gap-2 rounded-xl bg-white/15 px-4 py-2 text-sm font-semibold hover:bg-white/25">
+            <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> Refresh
+          </button>
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {kpiCards.map((kpi) => {
-          const Icon = kpi.icon;
-          return (
-            <div key={kpi.title} className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  {kpi.title}
-                </span>
-                <div className={`rounded-lg p-2 ${kpi.color}`}>
-                  <Icon className="h-5 w-5" />
-                </div>
-              </div>
-              <div className="mt-3 flex items-baseline justify-between">
-                <span className="text-2xl font-bold text-slate-800">{kpi.value}</span>
-                <span className="inline-flex items-center text-xs font-medium text-emerald-600">
-                  <TrendingUp className="mr-1 h-3 w-3" /> {kpi.change}
-                </span>
-              </div>
+      {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+
+      {data?.authorityRequests > 0 && (
+        <Link href="/admin/institution/authorities" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900 hover:border-blue-400">
+          <span><strong>{data.authorityRequests} education authorit{data.authorityRequests === 1 ? "y asks" : "ies ask"} to link with your institution.</strong> Nothing is shared until you accept.</span>
+          <span className="inline-flex items-center gap-1 font-semibold">Answer <ArrowRight className="h-4 w-4" /></span>
+        </Link>
+      )}
+
+      {data?.profile && data.profile.percent < 100 && (
+        <Link href="/admin/institution/profile" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 hover:border-amber-400">
+          <span>
+            <strong>Your institution profile is {data.profile.percent}% complete.</strong> Add {data.profile.missing.slice(0, 4).join(", ").toLowerCase()}
+            {data.profile.missing.length > 4 ? " and more" : ""}, so regional planning counts you correctly.
+          </span>
+          <span className="inline-flex items-center gap-1 font-semibold">Complete it <ArrowRight className="h-4 w-4" /></span>
+        </Link>
+      )}
+
+      {data && data.cards.length === 0 && (
+        <p className="rounded-xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+          You have no modules to open yet. Ask your administrator to give you access to the parts of the system you work in.
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {(data?.cards || []).map((card) => (
+          <Link key={card.moduleId} href={card.href} className="group flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-blue-400 hover:shadow-md">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-semibold text-slate-800 group-hover:text-blue-700"><span aria-hidden className="mr-2">{card.icon}</span>{card.title}</h2>
+              <ArrowRight className="h-4 w-4 text-slate-400 group-hover:text-blue-600" />
             </div>
-          );
-        })}
+            {card.figures.length > 0 ? (
+              <dl className="mt-4 grid grid-cols-2 gap-3">
+                {card.figures.map((f) => (
+                  <div key={f.label}>
+                    <dt className="text-xs text-slate-500">{f.label}</dt>
+                    <dd className={`text-lg font-bold ${TONE[f.tone] && f.value && f.value !== "৳0" ? TONE[f.tone] : "text-slate-800"}`}>{f.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="mt-3 text-sm text-slate-500">Open the module</p>
+            )}
+          </Link>
+        ))}
       </div>
 
-      {/* Quick Navigation Grid */}
-      <div>
-        <h2 className="text-lg font-bold text-slate-800 mb-3">Quick Navigation Modules</h2>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {quickNav.map((item) => {
-            const Icon = item.icon;
-            return (
-              <Link
-                key={item.title}
-                href={item.href}
-                className="group flex items-start gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:border-blue-400 hover:shadow-md"
-              >
-                <div className="rounded-lg bg-blue-50 p-3 text-blue-600 group-hover:bg-blue-600 group-hover:text-white transition-colors">
-                  <Icon className="h-6 w-6" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-slate-800 group-hover:text-blue-600 transition-colors">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500">{item.desc}</p>
-                </div>
-              </Link>
-            );
-          })}
-        </div>
-      </div>
+      {data?.notSubscribed > 0 && (
+        <Link href="/admin/settings/subscription" className="flex items-center gap-3 rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-600 hover:border-blue-400 hover:text-blue-700">
+          <Plus className="h-5 w-5" />
+          {data.notSubscribed} more module{data.notSubscribed === 1 ? "" : "s"} can be added to your subscription, for example attendance, exams, library or the AI assistant.
+        </Link>
+      )}
     </div>
   );
 }

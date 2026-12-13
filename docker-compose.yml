@@ -3,7 +3,9 @@ version: '3.8'
 services:
   # Database for Core ERP
   erp-postgres:
-    image: postgres:16-alpine
+    # postgres:16-alpine with pgvector added (see the Dockerfile).
+    build: ./apps/core-api/docker/postgres
+    image: edu-erp/postgres:16-pgvector
     container_name: erp-postgres
     restart: always
     environment:
@@ -80,7 +82,7 @@ services:
     environment:
       PORT: 4000
       ERP_DATABASE_URL: postgresql://erp_user:erp_secret@erp-postgres:5432/erp_db
-      JWT_SECRET: super_secret_jwt_access_key_change_in_production_32char
+      JWT_SECRET: ${JWT_SECRET:-super_secret_jwt_access_key_change_in_production_32char}
       SERVICE_SECRET_AI: ${SERVICE_SECRET_AI:-ai_service_internal_secret_key_9901}
       SERVICE_SECRET_VOICE: ${SERVICE_SECRET_VOICE:-voice_service_internal_secret_key_8802}
       # Every request reaches the Core first; it sends message and voice work to voice-api
@@ -88,6 +90,12 @@ services:
       AI_API_URL: http://ai-api:8000/api/v1
       VOICE_API_URL: http://voice-api:8050/api/v1
       VOICE_DB_PASSWORD: ${VOICE_DB_PASSWORD:-change-me-voice}
+      # Daily backups of the whole database. Outside the database's own volume, so losing that does not lose them.
+      BACKUP_DIR: /backups
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
+    volumes:
+      - ${BACKUP_FOLDER:-./backups}:/backups
     ports:
       - "4000:4000"
 

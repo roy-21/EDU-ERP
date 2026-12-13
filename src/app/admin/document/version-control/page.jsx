@@ -1,7 +1,6 @@
+import { redirect } from "next/navigation";
 
-import DocumentList from "../_components/DocumentList";
-import { documentPages } from "../_components/documentData";
-
-export default function VersionControlPage() {
-  return <DocumentList config={documentPages.versionControl} />;
+// Every document keeps its versions; they are in the document itself.
+export default function Page() {
+  redirect("/admin/document");
 }

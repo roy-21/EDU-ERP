@@ -1,6 +1,5 @@
+import { redirect } from "next/navigation";
 
-import VoiceAIWorkspace from "../_components/VoiceAIWorkspace";
-
-export default function ObjectionDetectionPage() {
-  return <VoiceAIWorkspace pageKey="objections" />;
+export default function Page() {
+  redirect("/admin/objection");
 }

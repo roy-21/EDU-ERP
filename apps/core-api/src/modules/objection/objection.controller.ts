@@ -1,63 +1,24 @@
-import { Router, Request, Response } from "express";
-import { v4 as uuidv4 } from "uuid";
-import { db } from "../../database/db";
+import { Router } from "express";
+import { route, send } from "../hostel/hostel.common";
+import { requirePermissionKey } from "../../middleware/auth.middleware";
+import { staffOf } from "../complaints/complaints.controller";
+import { complaintsService, HANDLE, VIEW } from "../complaints/complaints.service";
 
+// The voice assistant's door into the grievance cell. A case opened during a call becomes a real case
+// (source VOICE_AI) that the office reads under "AI notices"; everything else about cases lives at
+// /complaints (office) and /portal/complaints (guardians and students).
 export const objectionRouter = Router();
 
-// GET all objections / tickets
-objectionRouter.get("/objections", (req: Request, res: Response): void => {
-  const instId = req.institutionId || "inst-001";
-  const tickets = db.objections.filter(o => o.institutionId === instId);
-  res.status(200).json({ success: true, statusCode: 200, data: tickets });
-});
+objectionRouter.get("/objections", requirePermissionKey(VIEW, HANDLE), route(async (req, res) => {
+  const { complaints } = await complaintsService.list(staffOf(req), { source: "VOICE_AI" });
+  send(res, 200, complaints);
+}));
 
-// CREATE objection (can be called by Web Portal OR Voice Assistant Backend)
-objectionRouter.post("/objections", (req: Request, res: Response): void => {
-  const instId = req.institutionId || req.body.institutionId || "inst-001";
-  const { studentId, source, category, severity, title, description, callSessionId } = req.body;
-
-  if (!title || !description) {
-    res.status(400).json({ success: false, statusCode: 400, error: "Title and description are required." });
+objectionRouter.post("/objections", route(async (req, res) => {
+  if (req.user?.role !== "SERVICE_INTERNAL") {
+    res.status(403).json({ success: false, statusCode: 403, error: "Only the voice assistant opens cases here. Guardians and students use the portal." });
     return;
   }
-
-  const newObjection = {
-    id: uuidv4(),
-    institutionId: instId,
-    studentId,
-    source: source || "MANUAL",
-    category: category || "GENERAL_COMPLAINT",
-    severity: severity || "MEDIUM",
-    title,
-    description,
-    status: "OPEN" as const,
-    callSessionId,
-    createdAt: new Date().toISOString()
-  };
-
-  db.objections.unshift(newObjection);
-
-  res.status(201).json({
-    success: true,
-    statusCode: 201,
-    data: newObjection,
-    message: "Objection registered and notification dispatched to responsible faculty/admin."
-  });
-});
-
-// UPDATE objection status
-objectionRouter.patch("/objections/:id/status", (req: Request, res: Response): void => {
-  const instId = req.institutionId || "inst-001";
-  const { id } = req.params;
-  const { status } = req.body;
-
-  const ticket = db.objections.find(o => o.institutionId === instId && o.id === id);
-  if (!ticket) {
-    res.status(404).json({ success: false, statusCode: 404, error: "Objection ticket not found." });
-    return;
-  }
-
-  ticket.status = status;
-  res.status(200).json({ success: true, statusCode: 200, data: ticket });
-});
-
+  const data = await complaintsService.fromVoice(req.institutionId as string, req.body);
+  res.status(201).json({ success: true, statusCode: 201, data, message: "Case registered and the grievance cell is told." });
+}));

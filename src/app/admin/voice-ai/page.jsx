@@ -25,19 +25,18 @@ function Card({ href, icon, title, text, count, countTone = "blue" }) {
   );
 }
 
-const VOICE_PREVIEWS = [
-  { href: "/admin/voice-ai/channels", icon: "📞", title: "Dual-Channel Call Support", text: "Phone number (SIP / Twilio / Vonage) and website voice widget." },
-  { href: "/admin/voice-ai/engine", icon: "🗣️", title: "Voice Conversation Engine", text: "Speech-to-text, natural voice replies and voice settings." },
-  { href: "/admin/voice-ai/objection-detect", icon: "🚨", title: "Call Complaint Detection", text: "Detect complaints in calls and raise tickets." },
-  { href: "/admin/voice-ai/routing", icon: "🔀", title: "Call Routing & Callbacks", text: "Transfer a caller to a person or schedule a callback." },
-];
-
 export default function VoiceAiHomePage() {
   const { can, isReady } = useMe();
   const canKnowledge = can("voice-ai.manage_knowledge", "voice-ai.review_knowledge");
   const canReview = can("voice-ai.review_knowledge");
   const canEscalate = can("voice-ai.manage_escalations");
   const canAnalytics = can("voice-ai.view_analytics");
+  const canAnswer = can("voice-ai.answer_questions");
+  const canSeeWorkflow = can("voice-ai.manage_escalations", "voice-ai.reassign_questions", "voice-ai.view_history");
+  const canVerify = can("voice-ai.verify_answers");
+  const canLeave = can("voice-ai.answer_questions", "voice-ai.manage_leave");
+  const canTokens = can("voice-ai.view_token_usage");
+  const canCallBack = can("voice-ai.manage_callbacks");
   const isManager = canKnowledge || canEscalate || canAnalytics;
 
   const load = useCallback(async () => {
@@ -53,7 +52,7 @@ export default function VoiceAiHomePage() {
 
   return (
     <SystemShell title="AI Voice & Message Assistant"
-      subtitle="Answers questions from your own documents and live ERP records, forwards what it cannot answer to the right person, and learns only what an admin approves. It can never change a record.">
+      subtitle="Answers questions from your own documents and live CERIMS records, forwards what it cannot answer to the right person, and learns only what an admin approves. It can never change a record.">
       <ErrorBanner message={error} />
 
       {stats && (
@@ -75,7 +74,7 @@ export default function VoiceAiHomePage() {
       {ai && (!ai.reachable || !ai.llm) && (
         <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
           {!ai.reachable
-            ? "The voice & message assistant service (voice-api) is not reachable, so PDF and Word files cannot be read and AI-written answers are off. Text files, approved answers and live ERP answers still work."
+            ? "The voice & message assistant service (voice-api) is not reachable, so PDF and Word files cannot be read and AI-written answers are off. Text files, approved answers and live CERIMS answers still work."
             : `The language model is off, so the assistant quotes approved answers and document sentences word for word instead of writing its own answers. ${ai.llmProblem || ""}`}
         </p>
       )}
@@ -86,13 +85,20 @@ export default function VoiceAiHomePage() {
           <Pill tone="green">Live</Pill>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <Card href="/admin/voice-ai/assistant/ask" icon="💬" title="Ask or Talk" text="Type, or talk with the microphone, in English or Bangla. Questions forwarded to you show up here too." />
+          {canAnswer && <Card href="/admin/voice-ai/assistant/workspace" icon="🗂️" title="My Workspace" text="Questions forwarded to you, corrections asked of you, deadlines, and your own record." />}
+          <Card href="/admin/voice-ai/assistant/ask" icon="💬" title="Ask or Talk" text="Type, or talk with the microphone, in English or Bangla." />
           {canAnalytics && <Card href="/admin/voice-ai/assistant" icon="📊" title="Analytics" text="Every question asked, answer rates, feedback and what is connected." count={stats?.questions.total} />}
           {canKnowledge && <Card href="/admin/voice-ai/assistant/knowledge" icon="📚" title="Knowledge Base" text="Upload PDF, Word and text documents. See approved answers." count={stats ? `${stats.documents.ready} docs` : undefined} />}
           {canReview && <Card href="/admin/voice-ai/assistant/review" icon="✅" title="Knowledge Review" text="Check answers from responsible persons before the assistant learns them." count={stats?.reviews.pending} countTone={stats?.reviews.pending ? "amber" : "blue"} />}
-          {canEscalate && <Card href="/admin/voice-ai/assistant/escalations" icon="📨" title="Forwarded Questions" text="Questions sent to people by SMS, email or their panel, and whether they arrived." count={stats ? stats.escalations.pending + stats.escalations.waiting_admin : undefined} countTone={stats?.escalations.waiting_admin ? "red" : "blue"} />}
+          {canSeeWorkflow && <Card href="/admin/voice-ai/assistant/escalations" icon="📨" title="Question Workflow" text="Who has each forwarded question, where it stands, reassignment and the full history." count={stats ? stats.escalations.pending + stats.escalations.waiting_admin : undefined} countTone={stats?.escalations.waiting_admin ? "red" : "blue"} />}
+          {canVerify && <Card href="/admin/voice-ai/assistant/verify" icon="🔎" title="AI Verification" text="Mark the assistant's answers correct or incorrect. Internal — askers never see it." />}
+          {canLeave && <Card href="/admin/voice-ai/assistant/leave" icon="🌴" title="Leave" text="Apply for leave from all or some responsibilities, or approve applications." />}
+          {canAnalytics && <Card href="/admin/voice-ai/assistant/performance" icon="⏱️" title="Team Performance" text="Response times, corrections, workload by person and role, and where questions get stuck." />}
+          {canTokens && <Card href="/admin/voice-ai/assistant/usage" icon="🔢" title="Token Usage" text="AI tokens by operation, role, person, model and day." />}
           {canAnalytics && <Card href="/admin/voice-ai/assistant/calls" icon="🎧" title="Voice Calls" text="Every website voice call with what the caller said and what the assistant answered." />}
-          {canEscalate && <Card href="/admin/voice-ai/assistant/setup" icon="👤" title="Responsible Persons" text="Who answers which topics, how to reach them, time zone and strictness." />}
+          {isManager && <Card href="/admin/voice-ai/channels" icon="📞" title="Phone and Website Calls" text="How people can talk to the assistant, and what is connected now." />}
+          {canCallBack && <Card href="/admin/voice-ai/routing/callbacks" icon="📲" title="Call-back Requests" text="Callers who asked the phone assistant for a person, waiting for the office to ring them." />}
+          {canEscalate && <Card href="/admin/voice-ai/assistant/setup" icon="👤" title="Responsible Persons" text="Question categories, people picked from roles, workload limits, leave policy and settings." />}
         </div>
       </section>
 
@@ -103,18 +109,6 @@ export default function VoiceAiHomePage() {
         </section>
       )}
 
-      {isManager && (
-        <section className="space-y-3">
-          <div className="flex items-center gap-2">
-            <h2 className="font-bold text-slate-800">Phone Calls</h2>
-            <Pill tone="amber">Preview</Pill>
-          </div>
-          <p className="text-sm text-slate-500">These pages show sample data. Calls to a phone number need a telephony provider (SIP, Twilio or similar) connected to the voice service; website voice calls above already work.</p>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {VOICE_PREVIEWS.map((item) => <Card key={item.href} {...item} />)}
-          </div>
-        </section>
-      )}
     </SystemShell>
   );
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -51,6 +52,7 @@ export const INVOICE_CSV_COLUMNS = [
 const loadInvoices = () => hostelService.getInvoices();
 
 export default function InvoiceManagement() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const canPay = has("manage_payments");
   const { data, error: loadError, isLoading, reload } = useHostelData(loadInvoices);
@@ -162,7 +164,7 @@ export default function InvoiceManagement() {
             aria-label="Search invoices"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by student, ID, invoice, room..."
+            placeholder={w("Search by student, ID, invoice, room...")}
             className={`w-full md:max-w-md ${filterClass}`}
           />
           <select

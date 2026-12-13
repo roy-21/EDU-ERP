@@ -222,6 +222,44 @@ test("settings are per institution, checked, and never store credentials", live(
   assert.strictEqual((await a.call("DELETE", "/system/tables/books")).status, 409, "linked from loans");
 }));
 
+test("the settings front page tells how each area really stands", live(async () => {
+  const ctx = tenant();
+  const look = async () => {
+    const res = await ctx.call("GET", "/settings/overview");
+    assert.strictEqual(res.status, 200, res.error);
+    return Object.fromEntries(res.data.areas.map((item) => [item.key, item]));
+  };
+  const before = await look();
+  assert.strictEqual(Object.keys(before).length, 12);
+  for (const key of ["general", "branding", "logo", "calendar", "payment"]) assert.strictEqual(before[key].state, "EMPTY", key);
+  assert.strictEqual(before.branding.inUse, false);
+
+  // The registered name is offered as the profile, and only what is filled in counts.
+  assert.ok((await ctx.call("GET", "/settings/institution")).data.data.institutionName);
+  await ctx.call("PUT", "/settings/branding", { brandName: "North", tagline: "", primaryColor: "#112233", secondaryColor: "#445566" });
+  const branding = (await look()).branding;
+  assert.deepStrictEqual([branding.state, branding.detail], ["PARTLY", "3 of 4 filled in."]);
+
+  await postgresService.query(
+    "INSERT INTO acad_sessions (id, institution_id, name, starts_on, ends_on, is_current) VALUES ($1, $2, 'Old', '2020-01-01', '2020-12-31', TRUE)", [randomUUID(), ctx.institution]);
+  assert.strictEqual((await look()).calendar.state, "ATTENTION");
+  await postgresService.query("UPDATE acad_sessions SET ends_on = '2099-12-31' WHERE institution_id = $1", [ctx.institution]);
+  assert.strictEqual((await look()).calendar.detail, "The current session is Old, 1 Jan 2020 to 31 Dec 2099.");
+
+  const cases = [["sandbox", false, null, "PARTLY"], ["sandbox", true, true, "PARTLY"], ["production", true, false, "ATTENTION"], ["production", true, null, "PARTLY"], ["production", true, true, "READY"]];
+  for (const [environment, enabled, ok, state] of cases) {
+    await postgresService.query(
+      `INSERT INTO hostel_gateway_config (institution_id, provider, environment, enabled, credentials_encrypted, last_test_ok) VALUES ($1, 'bKash', $2, $3, 'x', $4)
+       ON CONFLICT (institution_id, provider) DO UPDATE SET environment = $2, enabled = $3, last_test_ok = $4`, [ctx.institution, environment, enabled, ok]);
+    assert.strictEqual((await look()).payment.state, state, `${environment} ${enabled} ${ok}`);
+  }
+
+  await ctx.call("PUT", "/settings/general", { maintenanceMode: true });
+  assert.strictEqual((await look()).general.state, "ATTENTION");
+  await ctx.call("PUT", "/settings/general", { maintenanceMode: false });
+  assert.strictEqual((await ctx.call("GET", "/settings/overview", undefined, "STUDENT")).status, 403);
+}));
+
 test("maintenance mode lets only admins in", live(async () => {
   const ctx = tenant();
   const { token } = await accountWithPassword(ctx, { fullName: "Desk Staff", email: `m${randomUUID().slice(0, 6)}@example.com`, role: "STAFF" });

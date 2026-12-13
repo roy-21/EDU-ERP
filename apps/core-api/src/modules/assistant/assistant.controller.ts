@@ -3,7 +3,12 @@ import { postgresService } from "../../database/postgres";
 import { hasPermissionKey, requirePermissionKey } from "../../middleware/auth.middleware";
 import { route, send } from "../hostel/hostel.common";
 import { actorOf } from "../identity/identity.controller";
+import { permissionsOfUser } from "../identity/identity.service";
+import { SYSTEM_ROLES } from "../identity/identity.catalog";
 import { contactsService, escalationsService, publicReplyService, settingsService } from "./assistant-escalation.service";
+import { performanceService, platformAssistantService, timelineService, usageService, verificationService, workspaceService } from "./assistant-insights.service";
+import { leaveService } from "./assistant-leave.service";
+import { ANSWER_PERMISSION, categoriesService } from "./assistant-workflow.service";
 import { documentsService, knowledgeService } from "./assistant-knowledge.service";
 import { Asker } from "./assistant-live.service";
 import { analyticsService, askService, reviewsService } from "./assistant.service";
@@ -47,7 +52,17 @@ const canReview = requirePermissionKey("voice-ai.review_knowledge");
 const canEscalate = requirePermissionKey("voice-ai.manage_escalations");
 const canAnalytics = requirePermissionKey("voice-ai.view_analytics");
 const canSeeKnowledge = requirePermissionKey("voice-ai.manage_knowledge", "voice-ai.review_knowledge");
-const canManageAny = requirePermissionKey("voice-ai.manage_knowledge", "voice-ai.review_knowledge", "voice-ai.manage_escalations", "voice-ai.view_analytics");
+const canManageAny = requirePermissionKey("voice-ai.manage_knowledge", "voice-ai.review_knowledge", "voice-ai.manage_escalations", "voice-ai.view_analytics",
+  "voice-ai.manage_settings");
+const canAnswer = requirePermissionKey(ANSWER_PERMISSION);
+const canReassign = requirePermissionKey("voice-ai.reassign_questions", "voice-ai.manage_escalations");
+const canSeeEscalations = requirePermissionKey("voice-ai.manage_escalations", "voice-ai.reassign_questions", "voice-ai.view_history");
+const canManageLeave = requirePermissionKey("voice-ai.manage_leave");
+const canVerify = requirePermissionKey("voice-ai.verify_answers");
+const canTokens = requirePermissionKey("voice-ai.view_token_usage");
+const canSettings = requirePermissionKey("voice-ai.manage_settings", "voice-ai.manage_escalations");
+const canSeeCategories = requirePermissionKey("voice-ai.manage_escalations", "voice-ai.reassign_questions", "voice-ai.review_knowledge",
+  "voice-ai.view_analytics", "voice-ai.manage_leave", "voice-ai.view_history", ANSWER_PERMISSION);
 
 assistantRouter.use("/assistant", assistantUser);
 
@@ -65,10 +80,56 @@ assistantRouter.get("/assistant/voice/calls/mine/:id", route(async (req, res) =>
 assistantRouter.post("/assistant/voice/calls/:id/turn", route(async (req, res) => send(res, 200, await voiceCallService.turn(askerOf(req), req.params.id, req.body))));
 assistantRouter.post("/assistant/voice/calls/:id/end", route(async (req, res) => send(res, 200, await voiceCallService.end(askerOf(req), req.params.id))));
 
-// Questions forwarded to the signed-in person
-assistantRouter.get("/assistant/assigned", route(async (req, res) => send(res, 200, await escalationsService.assignedTo(tenant(req), req.user!.userId))));
-assistantRouter.post("/assistant/assigned/:id/answer", route(async (req, res) =>
+// The responsible person's workspace: questions forwarded to them, their answers and leave.
+assistantRouter.get("/assistant/workspace", canAnswer, route(async (req, res) => send(res, 200, await workspaceService.overview(actorOf(req)))));
+assistantRouter.get("/assistant/assigned", canAnswer, route(async (req, res) => send(res, 200, await escalationsService.assignedTo(tenant(req), req.user!.userId))));
+assistantRouter.get("/assistant/assigned/:id", canAnswer, route(async (req, res) => send(res, 200, await escalationsService.assignedDetail(actorOf(req), req.params.id))));
+assistantRouter.post("/assistant/assigned/:id/start", canAnswer, route(async (req, res) => send(res, 200, await escalationsService.start(actorOf(req), req.params.id))));
+assistantRouter.post("/assistant/assigned/:id/answer", canAnswer, route(async (req, res) =>
   send(res, 200, await escalationsService.answerInPanel(actorOf(req), req.params.id, req.body, false))));
+assistantRouter.put("/assistant/assigned/:id/answer", canAnswer, route(async (req, res) => send(res, 200, await escalationsService.editAnswer(actorOf(req), req.params.id, req.body))));
+
+// The private timeline of one question: whoever held it, or those allowed to see every question.
+assistantRouter.get("/assistant/escalations/:id/timeline", route(async (req, res) => send(res, 200, await timelineService.get(actorOf(req), req.params.id))));
+
+// Leave of responsible persons
+assistantRouter.get("/assistant/leaves/mine", canAnswer, route(async (req, res) => send(res, 200, await leaveService.mine(actorOf(req)))));
+assistantRouter.post("/assistant/leaves", canAnswer, route(async (req, res) => send(res, 201, await leaveService.apply(actorOf(req), req.body))));
+assistantRouter.post("/assistant/leaves/:id/cancel", canAnswer, route(async (req, res) => send(res, 200, await leaveService.cancel(actorOf(req), req.params.id))));
+assistantRouter.get("/assistant/leaves", canManageLeave, route(async (req, res) =>
+  send(res, 200, await leaveService.list(tenant(req), { status: query(req, "status") || undefined, userId: query(req, "userId") || undefined }))));
+assistantRouter.get("/assistant/leaves/:id", route(async (req, res) => {
+  const leave = await leaveService.get(tenant(req), req.params.id);
+  if (!hasPermissionKey(req, "voice-ai.manage_leave") && leave.userId !== req.user!.userId) {
+    res.status(404).json({ success: false, statusCode: 404, error: "Leave application not found." });
+    return;
+  }
+  send(res, 200, leave);
+}));
+assistantRouter.get("/assistant/leaves/:id/document", route(async (req, res) =>
+  send(res, 200, await leaveService.document(actorOf(req), req.params.id, hasPermissionKey(req, "voice-ai.manage_leave")))));
+assistantRouter.post("/assistant/leaves/:id/approve", canManageLeave, route(async (req, res) => send(res, 200, await leaveService.approve(actorOf(req), req.params.id, req.body))));
+assistantRouter.post("/assistant/leaves/:id/reject", canManageLeave, route(async (req, res) => send(res, 200, await leaveService.reject(actorOf(req), req.params.id, req.body))));
+
+// Internal check of AI answers (never shown to the person who asked)
+assistantRouter.get("/assistant/verifications", canVerify, route(async (req, res) => send(res, 200, await verificationService.list(tenant(req), {
+  verdict: query(req, "verdict"), search: query(req, "search"), from: query(req, "from") || undefined, to: query(req, "to") || undefined,
+}))));
+assistantRouter.post("/assistant/questions/:id/verify", canVerify, route(async (req, res) => send(res, 200, await verificationService.verify(actorOf(req), req.params.id, req.body))));
+
+// Team performance and token usage
+const filtersOf = (req: Request) => ({
+  from: query(req, "from") || undefined, to: query(req, "to") || undefined, role: query(req, "role") || undefined, userId: query(req, "userId") || undefined,
+  categoryId: query(req, "categoryId") || undefined, stage: query(req, "stage") || undefined, operation: query(req, "operation") || undefined,
+});
+assistantRouter.get("/assistant/performance", canAnalytics, route(async (req, res) => send(res, 200, await performanceService.summary(tenant(req), filtersOf(req)))));
+assistantRouter.get("/assistant/usage", canTokens, route(async (req, res) => send(res, 200, await usageService.summary(tenant(req), filtersOf(req)))));
+
+// Question categories
+assistantRouter.get("/assistant/categories", canSeeCategories, route(async (req, res) => send(res, 200, await categoriesService.list(tenant(req)))));
+assistantRouter.post("/assistant/categories", canEscalate, route(async (req, res) => send(res, 201, await categoriesService.save(actorOf(req), null, req.body))));
+assistantRouter.put("/assistant/categories/:id", canEscalate, route(async (req, res) => send(res, 200, await categoriesService.save(actorOf(req), req.params.id, req.body))));
+assistantRouter.delete("/assistant/categories/:id", canEscalate, route(async (req, res) => send(res, 200, await categoriesService.remove(actorOf(req), req.params.id))));
 
 // Overview
 assistantRouter.get("/assistant/status", canManageAny, route(async (_req, res) => send(res, 200, await analyticsService.status())));
@@ -100,30 +161,58 @@ assistantRouter.get("/assistant/reviews/:id", canReview, route(async (req, res) 
 assistantRouter.put("/assistant/reviews/:id", canReview, route(async (req, res) => send(res, 200, await reviewsService.update(actorOf(req), req.params.id, req.body))));
 assistantRouter.post("/assistant/reviews/:id/approve", canReview, route(async (req, res) => send(res, 200, await reviewsService.approve(actorOf(req), req.params.id, req.body))));
 assistantRouter.post("/assistant/reviews/:id/reject", canReview, route(async (req, res) => send(res, 200, await reviewsService.reject(actorOf(req), req.params.id, req.body))));
+assistantRouter.post("/assistant/reviews/:id/correction", canReview, route(async (req, res) =>
+  send(res, 200, await reviewsService.requestCorrection(actorOf(req), req.params.id, req.body))));
 
 // Forwarded questions
-assistantRouter.get("/assistant/escalations", canEscalate, route(async (req, res) => send(res, 200, await escalationsService.list(tenant(req), { status: query(req, "status") }))));
-assistantRouter.get("/assistant/escalations/:id", canEscalate, route(async (req, res) => send(res, 200, await escalationsService.get(tenant(req), req.params.id))));
+assistantRouter.get("/assistant/escalations", canSeeEscalations, route(async (req, res) => send(res, 200, await escalationsService.list(tenant(req), {
+  status: query(req, "status"), stage: query(req, "stage") || undefined, categoryId: query(req, "categoryId") || undefined, userId: query(req, "userId") || undefined,
+}))));
+assistantRouter.get("/assistant/escalations/:id", canSeeEscalations, route(async (req, res) => send(res, 200, await escalationsService.get(tenant(req), req.params.id))));
+assistantRouter.post("/assistant/escalations/:id/reassign", canReassign, route(async (req, res) => send(res, 200, await escalationsService.reassign(actorOf(req), req.params.id, req.body))));
 assistantRouter.post("/assistant/escalations/:id/answer", canEscalate, route(async (req, res) =>
   send(res, 200, await escalationsService.answerInPanel(actorOf(req), req.params.id, req.body, true))));
-assistantRouter.post("/assistant/escalations/:id/resend", canEscalate, route(async (req, res) => send(res, 200, await escalationsService.resend(actorOf(req), req.params.id, req.body))));
+assistantRouter.post("/assistant/escalations/:id/resend", canReassign, route(async (req, res) => send(res, 200, await escalationsService.resend(actorOf(req), req.params.id, req.body))));
 assistantRouter.post("/assistant/escalations/:id/close", canEscalate, route(async (req, res) => send(res, 200, await escalationsService.close(actorOf(req), req.params.id, req.body))));
 
 // Responsible persons and settings
-assistantRouter.get("/assistant/contacts", canEscalate, route(async (req, res) => send(res, 200, await contactsService.list(tenant(req)))));
+assistantRouter.get("/assistant/contacts", canSeeCategories, route(async (req, res) => send(res, 200, await contactsService.list(tenant(req)))));
+assistantRouter.post("/assistant/contacts/users", canEscalate, route(async (req, res) => send(res, 201, await contactsService.addUsers(actorOf(req), req.body))));
+// The institution's roles (from Role & Permission Management) with how many active people hold each.
+assistantRouter.get("/assistant/roles", canEscalate, route(async (req, res) => {
+  const counts = new Map<string, number>((await postgresService.query(
+    "SELECT role, COUNT(*)::int AS n FROM erp_users WHERE institution_id = $1 AND status = 'ACTIVE' GROUP BY role", [tenant(req)])).rows.map((row: any) => [row.role, row.n]));
+  const custom = (await postgresService.query("SELECT id, name, description FROM erp_roles WHERE institution_id = $1 ORDER BY name", [tenant(req)])).rows;
+  const hidden = new Set(["SUPER_ADMIN", "STUDENT", "GUARDIAN", "NOT_SYSTEM_USER"]);
+  const system = Object.entries(SYSTEM_ROLES).filter(([id]) => !hidden.has(id)).map(([id, role]) => ({ id, name: role.name, description: role.description, builtIn: true }));
+  send(res, 200, [...system, ...custom.map((row: any) => ({ id: row.id, name: row.name, description: row.description, builtIn: false }))]
+    .map((role) => ({ ...role, activeUsers: counts.get(role.id) || 0 })));
+}));
 assistantRouter.post("/assistant/contacts", canEscalate, route(async (req, res) => send(res, 201, await contactsService.save(actorOf(req), null, req.body))));
 assistantRouter.put("/assistant/contacts/:id", canEscalate, route(async (req, res) => send(res, 200, await contactsService.save(actorOf(req), req.params.id, req.body))));
 assistantRouter.delete("/assistant/contacts/:id", canEscalate, route(async (req, res) => send(res, 200, await contactsService.remove(actorOf(req), req.params.id))));
+// Active staff, optionally of some roles, each with whether they may answer forwarded questions.
 assistantRouter.get("/assistant/staff", canEscalate, route(async (req, res) => {
+  const roles = query(req, "roles").split(",").map((item) => item.trim()).filter(Boolean);
   const { rows } = await postgresService.query(
-    `SELECT id, full_name, email, phone, role FROM erp_users WHERE institution_id = $1 AND status = 'ACTIVE' AND role NOT IN ('STUDENT', 'GUARDIAN')
-       AND ($2 = '' OR full_name ILIKE '%' || $2 || '%' OR email ILIKE '%' || $2 || '%') ORDER BY full_name LIMIT 50`,
-    [tenant(req), query(req, "search")]
+    `SELECT u.id, u.full_name, u.email, u.phone, u.role, COALESCE(r.name, u.role) AS role_name,
+       EXISTS (SELECT 1 FROM ai_contacts c WHERE c.institution_id = u.institution_id AND c.user_id = u.id) AS is_responsible
+     FROM erp_users u LEFT JOIN erp_roles r ON r.id = u.role AND r.institution_id = u.institution_id
+     WHERE u.institution_id = $1 AND u.status = 'ACTIVE' AND u.role NOT IN ('STUDENT', 'GUARDIAN', 'NOT_SYSTEM_USER')
+       AND ($2 = '' OR u.full_name ILIKE '%' || $2 || '%' OR u.email ILIKE '%' || $2 || '%') AND (cardinality($3::text[]) = 0 OR u.role = ANY($3))
+     ORDER BY u.full_name LIMIT 100`,
+    [tenant(req), query(req, "search"), roles]
   );
-  send(res, 200, rows.map((row: any) => ({ id: row.id, name: row.full_name, email: row.email || "", phone: row.phone || "", role: row.role })));
+  const list = [];
+  for (const row of rows) {
+    const permissions = await permissionsOfUser(tenant(req), row.id);
+    list.push({ id: row.id, name: row.full_name, email: row.email || "", phone: row.phone || "", role: row.role, roleName: SYSTEM_ROLES[row.role]?.name || row.role_name,
+      canAnswer: Boolean(permissions?.includes(ANSWER_PERMISSION)), isResponsible: row.is_responsible });
+  }
+  send(res, 200, list);
 }));
 assistantRouter.get("/assistant/settings", canManageAny, route(async (req, res) => send(res, 200, await settingsService.get(tenant(req)))));
-assistantRouter.put("/assistant/settings", canEscalate, route(async (req, res) => send(res, 200, await settingsService.save(actorOf(req), req.body))));
+assistantRouter.put("/assistant/settings", canSettings, route(async (req, res) => send(res, 200, await settingsService.save(actorOf(req), req.body))));
 
 // What the signed-in person may do here, for the panel's menus.
 assistantRouter.get("/assistant/me", route(async (req, res) => send(res, 200, {
@@ -131,7 +220,24 @@ assistantRouter.get("/assistant/me", route(async (req, res) => send(res, 200, {
   canReview: hasPermissionKey(req, "voice-ai.review_knowledge"),
   canEscalate: hasPermissionKey(req, "voice-ai.manage_escalations"),
   canAnalytics: hasPermissionKey(req, "voice-ai.view_analytics"),
+  canAnswer: hasPermissionKey(req, ANSWER_PERMISSION),
+  canReassign: hasPermissionKey(req, "voice-ai.reassign_questions", "voice-ai.manage_escalations"),
+  canViewHistory: hasPermissionKey(req, "voice-ai.view_history"),
+  canManageLeave: hasPermissionKey(req, "voice-ai.manage_leave"),
+  canVerify: hasPermissionKey(req, "voice-ai.verify_answers"),
+  canViewTokens: hasPermissionKey(req, "voice-ai.view_token_usage"),
+  canManageSettings: hasPermissionKey(req, "voice-ai.manage_settings", "voice-ai.manage_escalations"),
 })));
+
+// ---- Platform owner: how each institution uses the service, without its content -----------
+
+assistantRouter.get("/platform/assistant", route(async (req, res) => {
+  if (req.user?.role !== "SUPER_ADMIN") {
+    res.status(403).json({ success: false, statusCode: 403, error: "Only the platform's super admin can do this." });
+    return;
+  }
+  send(res, 200, await platformAssistantService.summary({ from: query(req, "from") || undefined, to: query(req, "to") || undefined }));
+}));
 
 // ---- The responsible person's private answer link (no sign-in) ---------------------------
 

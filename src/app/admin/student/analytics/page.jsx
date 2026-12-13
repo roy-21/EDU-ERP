@@ -1,116 +1,76 @@
 "use client";
 
+import { useCallback, useState } from "react";
+import Link from "next/link";
+import { studentAnalyticsApi } from "@/lib/peopleApi";
+import { useMe } from "@/lib/useMe";
+import { percent } from "@/components/erp/AnalyticsParts";
+import ColumnChart from "@/components/erp/ColumnChart";
+import { dayLabel } from "@/components/erp/ExamParts";
+import { DataTable, ErrorBanner, NoAccess, StatGrid, SystemShell, filterClass, linkButton, useData } from "@/components/erp/ui";
+import OneStudent from "./OneStudent";
+
+const RISK = { HIGH: ["▲ High", "text-red-700"], MEDIUM: ["● Medium", "text-amber-800"], LOW: ["✓ Low", "text-emerald-800"], NOT_ENOUGH_DATA: ["Not enough data", "text-slate-500"] };
+const weekLabel = (value) => new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const SORTS = {
+  no: ["Student ID", (a, b) => a.studentNo.localeCompare(b.studentNo)],
+  cgpa: ["Lowest CGPA first", (a, b) => (a.cgpa ?? 99) - (b.cgpa ?? 99)],
+  attendance: ["Lowest attendance first", (a, b) => (a.attendance ?? 101) - (b.attendance ?? 101)],
+  risk: ["Highest risk first", (a, b) => Object.keys(RISK).indexOf(a.risk || "NOT_ENOUGH_DATA") - Object.keys(RISK).indexOf(b.risk || "NOT_ENOUGH_DATA")],
+};
+const box = "min-w-0 rounded-xl border border-slate-200 bg-white p-5";
+
 export default function StudentAnalyticsPage() {
-  // Mock Data for Analytics
-  const analyticsData = {
-    totalStudents: 1250,
-    atRiskStudents: 45,
-    avgCGPA: 3.45,
-    avgAttendance: 82,
-    cgpaDistribution: [
-      { range: "3.50-4.00", count: 30, color: "bg-green-500" },
-      { range: "3.00-3.49", count: 45, color: "bg-blue-500" },
-      { range: "2.50-2.99", count: 15, color: "bg-yellow-500" },
-      { range: "< 2.50", count: 10, color: "bg-red-500" },
-    ],
-    attendanceTrend: [65, 70, 85, 80, 90, 88, 92] // Last 7 days percentage
-  };
-
+  const { can, isReady } = useMe();
+  const [section, setSection] = useState("");
+  const [sort, setSort] = useState("no");
+  const [text, setText] = useState("");
+  const [most, setMost] = useState(50);
+  const [openId, setOpenId] = useState(null);
+  const load = useCallback(() => studentAnalyticsApi.overview(section), [section]);
+  const { data, error, isLoading, reload } = useData(load);
+  if (!isReady) return null;
+  if (!can("student.read")) return <NoAccess />;
+  const wanted = text.trim().toLowerCase();
+  const rows = (data?.students || []).filter((row) => !wanted || `${row.name} ${row.studentNo}`.toLowerCase().includes(wanted)).sort(SORTS[sort][1]);
+  const totals = data?.totals;
   return (
-    <div className="p-6 h-[calc(100vh-4rem)] overflow-y-auto bg-slate-50">
-      <h1 className="text-2xl font-bold text-slate-800 mb-6">Student Analytics Engine</h1>
-      
-      {/* KPI Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-        {[
-          { title: "Total Students", value: analyticsData.totalStudents, color: "border-l-blue-500 bg-blue-50", icon: "🎓" },
-          { title: "At-Risk Students", value: analyticsData.atRiskStudents, color: "border-l-red-500 bg-red-50", icon: "⚠️" },
-          { title: "Average CGPA", value: analyticsData.avgCGPA, color: "border-l-green-500 bg-green-50", icon: "📊" },
-          { title: "Avg Attendance", value: `${analyticsData.avgAttendance}%`, color: "border-l-purple-500 bg-purple-50", icon: "📋" },
-        ].map((kpi, i) => (
-          <div key={i} className={`p-4 rounded-lg border-l-4 ${kpi.color} bg-white shadow-sm`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-slate-500">{kpi.title}</p>
-                <p className="text-2xl font-bold text-slate-800 mt-1">{kpi.value}</p>
-              </div>
-              <span className="text-3xl opacity-50">{kpi.icon}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* Chart 1: CGPA Distribution (Horizontal Bars) */}
-        <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">CGPA Distribution</h3>
-          <div className="space-y-4">
-            {analyticsData.cgpaDistribution.map((item, i) => (
-              <div key={i} className="flex items-center gap-4">
-                <span className="text-xs text-slate-600 w-20 text-right">{item.range}</span>
-                <div className="flex-1 bg-slate-100 rounded-full h-4 overflow-hidden">
-                  <div 
-                    className={`${item.color} h-full rounded-full transition-all duration-500`} 
-                    style={{ width: `${item.count}%` }}
-                  ></div>
-                </div>
-                <span className="text-xs font-semibold text-slate-700 w-8">{item.count}%</span>
-              </div>
-            ))}
-          </div>
+    <SystemShell title="Student Analytics" subtitle="Attendance and results of the students together, and the trend of each one. Counted from your own records.">
+      {openId ? <OneStudent id={openId} onBack={() => setOpenId(null)} /> : <>
+        <ErrorBanner message={error} />
+        <div className="flex flex-wrap items-center gap-3">
+          <select aria-label="Section" value={section} onChange={(e) => setSection(e.target.value)} className={`${filterClass} max-w-full`}>
+            <option value="">{data?.scope === "MY_CLASSES" ? "All my sections" : "All sections"}</option>
+            {(data?.sections || []).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+          {data && <p className="text-sm text-slate-600">{data.scope === "ALL" ? "Every active student." : "Students of your own classes."}</p>}
         </div>
-
-        {/* Chart 2: Attendance Trend (Vertical Bars) */}
-        <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-6">Weekly Attendance Trend (%)</h3>
-          <div className="flex items-end justify-between h-40 gap-2 px-2">
-            {analyticsData.attendanceTrend.map((val, i) => (
-              <div className="flex flex-col items-center flex-1 gap-1">
-                <span className="text-[10px] font-bold text-slate-500">{val}%</span>
-                <div className="w-full bg-slate-100 rounded-t relative" style={{ height: `${val * 0.4}px` }}>
-                  <div 
-                    className="absolute bottom-0 left-0 right-0 bg-blue-500 rounded-t transition-all duration-500"
-                    style={{ height: `${val}%` }}
-                  ></div>
-                </div>
-                <span className="text-[10px] text-slate-400">D{i + 1}</span>
-              </div>
-            ))}
+        <StatGrid isLoading={!data} stats={[{ label: "Active students", value: totals?.students }, { label: `Average CGPA out of ${data?.scale ?? 4}`, value: totals?.cgpa ?? "—" }, { label: "Average attendance", value: percent(totals?.attendance) }, { label: "High risk", value: totals?.riskKnown ? totals.highRisk : "—", color: totals?.highRisk ? "text-red-700" : "" }]} />
+        {data && <p className="text-sm text-slate-600">{totals.withResults} of {totals.students} have a published result. {totals.riskOn ? `Risk is from Early Warning, last worked out ${dayLabel(totals.riskOn)}.` : "Risk appears after Early Warning was opened once."} {can("ai-analytics.read", "ai-analytics.view_all") && <Link href="/admin/ai-analytics/risk-score" className="text-blue-700 underline">Open Early Warning</Link>}</p>}
+        {data && <div className="grid gap-6 lg:grid-cols-2">
+          <div className={box}><ColumnChart title="Students at each CGPA" rows={data.spread.map((row) => ({ label: `${row.from}–${row.to}`, value: totals.withResults ? row.n : null }))} empty="No published results yet." /></div>
+          <div className={box}><ColumnChart title="Attendance, week by week" rows={data.weeks.map((row) => ({ label: weekLabel(row.week), value: row.percent }))} most={100} unit="%" empty="No attendance in the last 12 weeks." /></div>
+        </div>}
+        {data?.bySection.length > 1 && <section className="rounded-xl border border-slate-200 bg-white">
+          <h2 className="px-5 pt-5 font-semibold text-slate-800">Section by section</h2>
+          <DataTable columns={["Section", "Students", "Average CGPA", "Attendance", "High risk"]} hasRows minWidth="min-w-[560px]">
+            {data.bySection.map((row) => <tr key={row.id} className="border-b border-slate-100"><td className="px-4 py-2"><button onClick={() => setSection(row.id)} className={`${linkButton} text-left`}>{row.label}</button></td><td className="px-4 py-2">{row.students}</td><td className="px-4 py-2">{row.cgpa ?? "—"}</td><td className="px-4 py-2">{percent(row.attendance)}</td><td className="px-4 py-2">{totals.riskKnown ? row.highRisk : "—"}</td></tr>)}
+          </DataTable>
+        </section>}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="mr-auto font-semibold text-slate-800">Students</h2>
+            <input aria-label="Name or student ID" placeholder="Name or student ID" value={text} onChange={(e) => setText(e.target.value)} className={filterClass} />
+            <select aria-label="Order" value={sort} onChange={(e) => setSort(e.target.value)} className={filterClass}>{Object.entries(SORTS).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}</select>
           </div>
-        </div>
-
-        {/* Prediction & Learning Gap Text/UI Representations */}
-        <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-4">AI Dropout Prediction</h3>
-          <div className="space-y-3">
-            {["Low Attendance (<75%)", "Failed 2+ Core Courses", "CGPA Drop > 0.5"].map((risk, i) => (
-              <div key={i} className="flex items-center justify-between p-3 bg-red-50 border border-red-100 rounded-lg">
-                <div className="flex items-center gap-2">
-                  <span className="text-red-500">❌</span>
-                  <span className="text-sm text-red-700 font-medium">{risk}</span>
-                </div>
-                <span className="text-xs bg-red-200 text-red-800 px-2 py-1 rounded font-bold">HIGH RISK</span>
-              </div>
-            ))}
+          <div className="rounded-xl border border-slate-200 bg-white">
+            <DataTable columns={["Student", "Section", "CGPA", "Failed", "Attendance", "Risk"]} isLoading={isLoading && !data} loadError={error} onRetry={reload} hasRows={rows.length > 0} emptyMessage="No students here." minWidth="min-w-[700px]">
+              {rows.slice(0, most).map((row) => <tr key={row.id} className="border-b border-slate-100"><td className="px-4 py-2"><button onClick={() => { setOpenId(row.id); window.scrollTo({ top: 0 }); }} className={`${linkButton} text-left`}>{row.name}</button><span className="block text-xs text-slate-500">{row.studentNo}</span></td><td className="px-4 py-2 text-slate-600">{row.section}</td><td className="px-4 py-2">{row.cgpa ?? "—"}</td><td className="px-4 py-2">{row.failed || "—"}</td><td className="px-4 py-2">{percent(row.attendance)}</td><td className={`whitespace-nowrap px-4 py-2 ${row.risk ? RISK[row.risk][1] : "text-slate-500"}`}>{row.risk ? RISK[row.risk][0] : "—"}</td></tr>)}
+            </DataTable>
           </div>
-        </div>
-
-        <div className="bg-white p-6 rounded-lg border border-slate-200 shadow-sm">
-          <h3 className="text-sm font-bold text-slate-700 mb-4">Learning Gap Analysis</h3>
-          <div className="space-y-3">
-            {["Data Structures (Average Score: 45/100)", "Calculus II (Average Score: 52/100)"].map((gap, i) => (
-              <div key={i} className="p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
-                <p className="text-sm text-yellow-800 font-medium">{gap}</p>
-                <div className="w-full bg-yellow-200 rounded-full h-1.5 mt-2">
-                  <div className="bg-yellow-500 h-full rounded-l" style={{ width: "45%" }}></div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-      </div>
-    </div>
+          {rows.length > most && <button onClick={() => setMost(most + 100)} className={linkButton}>Show more ({rows.length - most})</button>}
+        </section>
+      </>}
+    </SystemShell>
   );
 }

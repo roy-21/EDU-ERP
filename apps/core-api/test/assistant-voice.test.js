@@ -14,7 +14,7 @@ let server;
 let baseUrl;
 let voiceServer;
 const clients = [];
-const voice = { heard: "Change my attendance to present", language: "en", spoken: [], down: false };
+const voice = { heard: "Change my attendance to present", language: "en", spoken: [], down: false, llm: false, answers: [], rewrites: [] };
 
 const json = (res, status, body) => {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -33,7 +33,19 @@ test.before(async () => {
     const body = await readBody(req);
     if (voice.down) return json(res, 503, { detail: "speech down for the test" });
     if (req.url.endsWith("/voice/web/status")) return json(res, 200, { data: { stt: true, tts: true, stt_model: "whisper-small", transcripts: true, max_seconds: 60 } });
-    if (req.url.endsWith("/voice/assistant/status")) return json(res, 200, { data: { llm: false, embeddings: false } });
+    if (req.url.endsWith("/voice/assistant/status")) return json(res, 200, { data: { llm: voice.llm, embeddings: false, extract: [] } });
+    if (req.url.endsWith("/voice/assistant/rewrite")) {
+      voice.rewrites.push(body.question);
+      return json(res, 200, { data: { queries: ["When is breakfast served?", "সকালের নাস্তা কখন দেওয়া হয়?"] } });
+    }
+    if (req.url.endsWith("/voice/assistant/answer")) {
+      voice.answers.push(body);
+      // Like a small model: misheard words ("শোকালের") are only understood once respelled.
+      const passage = (body.reworded || []).length ? body.passages.find((item) => item.text.includes("নাস্তা")) : null;
+      return json(res, 200, { data: passage
+        ? { answerable: true, answer: "সকালের নাস্তা সকাল ৭টা থেকে ৯টা পর্যন্ত দেওয়া হয়।", used_source_ids: [passage.id], model: "test" }
+        : { answerable: false, answer: "", used_source_ids: [], model: "test" } });
+    }
     if (req.url.endsWith("/voice/web/sessions")) {
       const id = randomUUID();
       await postgresService.query("INSERT INTO voice_sessions (id, institution_id, user_id, user_name) VALUES ($1, $2, $3, $4)", [id, body.institution_id, body.user_id, body.user_name]);
@@ -111,6 +123,25 @@ test("a website voice call is answered by the same safe pipeline and kept to its
 
   ok(await ctx.call("POST", `/assistant/voice/calls/${id}/end`, {}, "STUDENT"));
   assert.strictEqual((await ctx.call("POST", `/assistant/voice/calls/${id}/turn`, { audioBase64: "YQ==" }, "STUDENT")).status, 409, "an ended call takes no more turns");
+}));
+
+test("a spoken question with misheard words is respelled and asked once more", live(async () => {
+  Object.assign(voice, { llm: true, answers: [], rewrites: [], heard: "শোকালের নাস্তা কখন পাও জয়ারে?", language: "bn" });
+  assistantEngine.resetStatus();
+  const ctx = tenant();
+  await ensureUser("STUDENT", ctx.institution);
+  const doc = ok(await ctx.call("POST", "/assistant/documents", { title: "Hostel meals", fileName: "meals.txt",
+    contentBase64: Buffer.from("হোস্টেলের খাবার। সকালের নাস্তা সকাল ৭টা থেকে ৯টা পর্যন্ত দেওয়া হয়।").toString("base64") }), 201);
+  for (let i = 0; i < 100 && ok(await ctx.call("GET", `/assistant/documents/${doc.id}`)).status !== "READY"; i += 1) await new Promise((r) => setTimeout(r, 100));
+
+  const { id } = ok(await ctx.call("POST", "/assistant/voice/calls", {}, "STUDENT"), 201);
+  const turn = ok(await ctx.call("POST", `/assistant/voice/calls/${id}/turn`, { audioBase64: "YQ==" }, "STUDENT"));
+  assert.strictEqual(turn.answer.status, "ANSWERED", JSON.stringify(turn.answer));
+  assert.strictEqual(turn.answer.answer, "সকালের নাস্তা সকাল ৭টা থেকে ৯টা পর্যন্ত দেওয়া হয়।");
+  assert.deepStrictEqual(voice.rewrites, ["শোকালের নাস্তা কখন পাও জয়ারে?"]);
+  assert.strictEqual(voice.answers.length, 2, "first as heard, then respelled");
+  Object.assign(voice, { llm: false, heard: "Change my attendance to present", language: "en" });
+  assistantEngine.resetStatus();
 }));
 
 test("the voice service's database login only sees its own institution's calls", live(async (t) => {

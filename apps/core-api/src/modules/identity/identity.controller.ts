@@ -7,6 +7,7 @@ import { permissionTree } from "./identity.catalog";
 import { Actor, rolesService, usersService } from "./identity.service";
 import { tenancyService } from "./tenancy.service";
 import { activityService } from "./activity.service";
+import { institutionProfileService } from "../institution/profile.service";
 import { generateSubscriptionInvoices, subscriptionBilling } from "./billing.service";
 
 export const actorOf = (req: Request): Actor => ({
@@ -25,6 +26,11 @@ export const publicIdentityRouter = Router();
 
 publicIdentityRouter.get("/public/plans", route(async (_req, res) => {
   send(res, 200, await tenancyService.plans());
+}));
+
+// The kinds of subscriber, with the modules each usually takes.
+publicIdentityRouter.get("/public/tenant-types", route(async (_req, res) => {
+  send(res, 200, tenancyService.types());
 }));
 
 publicIdentityRouter.post("/public/quote", route(async (req, res) => {
@@ -287,6 +293,11 @@ identityRouter.get("/platform/tenants/:id", platformOnly, route(async (req, res)
 // The platform owner looks inside one institution: its users, roles and what they have done.
 identityRouter.get("/platform/tenants/:id/overview", platformOnly, route(async (req, res) => {
   send(res, 200, await activityService.tenantOverview(req.params.id));
+}));
+
+// A subscriber's profile (location, infrastructure, figures), as the platform owner sees it.
+identityRouter.get("/platform/tenants/:id/profile", platformOnly, route(async (req, res) => {
+  send(res, 200, await institutionProfileService.get(req.params.id));
 }));
 
 identityRouter.get("/platform/tenants/:id/activity", platformOnly, route(async (req, res) => {

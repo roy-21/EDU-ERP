@@ -1,14 +1,44 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
+import AuthFrame from "@/components/AuthFrame";
 import { authService } from "@/lib/auth";
+
+// The demo accounts are made only on a developer's own computer, so a live site must not offer them.
+const DEMO = process.env.NODE_ENV !== "production";
+
+// The second step: a code from the person's authenticator app, or a recovery code.
+function CodeForm({ loading, onSubmit, onBack }) {
+  const [code, setCode] = useState("");
+  return (
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); onSubmit(code, () => setCode("")); }}>
+      <div>
+        <label htmlFor="code" className="block text-sm font-medium text-slate-200 mb-1">Code from your authenticator app</label>
+        <input
+          id="code" autoFocus required maxLength={20} autoComplete="one-time-code" autoCapitalize="none" spellCheck={false}
+          value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456"
+          className="w-full px-3.5 py-2.5 bg-slate-900/70 border border-slate-600 rounded-xl text-white text-lg tracking-widest placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+        <p className="mt-2 text-xs text-slate-300">Phone not with you? Type one of your recovery codes instead. If you have none, ask your institution&apos;s administrator.</p>
+      </div>
+      <button type="submit" disabled={loading} className="w-full py-2.5 px-4 rounded-xl text-sm font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:opacity-50">
+        {loading ? "Checking..." : "Sign in"}
+      </button>
+      <button type="button" onClick={onBack} className="w-full text-xs text-blue-300 hover:underline">Back to the password</button>
+    </form>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
-  const [identifier, setIdentifier] = useState("admin@institution.edu");
-  const [password, setPassword] = useState("password123");
+  const [identifier, setIdentifier] = useState(DEMO ? "admin@institution.edu" : "");
+  const [password, setPassword] = useState(DEMO ? "password123" : "");
+  const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // Given after the right password when the account also asks for a code.
+  const [ticket, setTicket] = useState("");
 
   // Mandatory First-Login Password Change state
   const [showPasswordChange, setShowPasswordChange] = useState(false);
@@ -16,16 +46,29 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [activeUsername, setActiveUsername] = useState("");
 
-  const [notice, setNotice] = useState(null);
+  // Sent here from a protected route (?from=...): read on the client only, so the server render matches.
+  const cameFromProtected = useSyncExternalStore(
+    () => () => {},
+    () => Boolean(new URLSearchParams(window.location.search).get("from")),
+    () => false,
+  );
+  const notice = cameFromProtected ? "This route is protected. Please sign in to access CERIMS." : null;
 
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      const from = new URLSearchParams(window.location.search).get("from");
-      if (from) {
-        setNotice("This route is protected. Please sign in to access the ERP panel.");
-      }
+  // What is left of a session that ended when the browser was closed is cleared away here.
+  useEffect(() => { authService.isAuthenticated(); }, []);
+
+  // Signed in: on to the page they came for, or to a new password first.
+  const enter = (res) => {
+    if (res?.mustChangePassword) {
+      setActiveUsername(res.user?.username || identifier);
+      setShowPasswordChange(true);
+      return;
     }
-  }, []);
+    const from = new URLSearchParams(window.location.search).get("from");
+    // Students go to their portal; staff go back to the page they asked for.
+    const home = res?.home || "/admin";
+    router.push(from && from.startsWith(home) ? from : home);
+  };
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -37,22 +80,28 @@ export default function LoginPage() {
       const res = await authService.login({
         email: isEmail ? identifier : undefined,
         username: !isEmail ? identifier : undefined,
-        password: password
+        password: password,
+        remember,
       });
 
-      const from = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("from");
-      // Students go to their portal; staff go back to the page they asked for.
-      const home = res?.home || "/admin";
-      const target = from && from.startsWith(home) ? from : home;
-
-      if (res?.mustChangePassword) {
-        setActiveUsername(res.user?.username || identifier);
-        setShowPasswordChange(true);
-      } else {
-        router.push(target);
-      }
+      if (res?.twoStepRequired) setTicket(res.ticket);
+      else enter(res);
     } catch (err) {
       setError(err.message || "Invalid credentials. Please verify your login credentials.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCode = async (code, clear) => {
+    setError(null);
+    setLoading(true);
+    try {
+      enter(await authService.twoStep(ticket, code));
+    } catch (err) {
+      setError(err.message);
+      clear();
+      if (err.code === "TICKET_EXPIRED") setTicket("");
     } finally {
       setLoading(false);
     }
@@ -92,28 +141,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-900 flex flex-col justify-center py-12 sm:px-6 lg:px-8 relative overflow-hidden">
-      {/* Background glow effects */}
-      <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl pointer-events-none"></div>
-      <div className="absolute bottom-10 right-10 w-80 h-80 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none"></div>
-
-      <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
-        <div className="flex justify-center mb-3">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white text-2xl font-black shadow-lg shadow-blue-500/30">
-            E
-          </div>
-        </div>
-        <h2 className="text-center text-2xl font-extrabold text-white tracking-tight">
-          NextGen Institutional ERP
-        </h2>
-        <p className="mt-1 text-center text-xs text-slate-400">
-          Modular Central Communication Hub & Multi-Tenant Portal
-        </p>
-      </div>
-
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md relative z-10 px-4 sm:px-0">
-        <div className="bg-slate-800/80 backdrop-blur-xl py-8 px-6 shadow-2xl rounded-2xl border border-slate-700/80 sm:px-10">
-          
+    <AuthFrame>
           {notice && (
             <div className="mb-4 p-3 rounded-lg text-xs bg-amber-500/10 border border-amber-500/30 text-amber-300 font-medium flex items-start gap-2">
               <span>🔒</span>
@@ -128,7 +156,9 @@ export default function LoginPage() {
             </div>
           )}
 
-          {!showPasswordChange ? (
+          {ticket && !showPasswordChange ? (
+            <CodeForm loading={loading} onSubmit={handleCode} onBack={() => { setTicket(""); setError(null); }} />
+          ) : !showPasswordChange ? (
             <form className="space-y-4" onSubmit={handleLogin}>
               <div>
                 <label className="block text-xs font-medium text-slate-300 mb-1">
@@ -149,9 +179,9 @@ export default function LoginPage() {
                   <label className="block text-xs font-medium text-slate-300">
                     Password
                   </label>
-                  <span className="text-[11px] text-blue-400 hover:underline cursor-pointer">
+                  <Link href="/forgot-password" className="text-xs text-blue-300 hover:underline">
                     Forgot password?
-                  </span>
+                  </Link>
                 </div>
                 <input
                   type="password"
@@ -163,13 +193,10 @@ export default function LoginPage() {
                 />
               </div>
 
-              <div className="flex items-center justify-between text-xs text-slate-400">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input type="checkbox" defaultChecked className="rounded border-slate-700 text-blue-600 focus:ring-blue-500" />
-                  <span>Remember session</span>
-                </label>
-                <span className="text-[10px] text-slate-500">RLS Tenant: inst-001</span>
-              </div>
+              <label className="flex cursor-pointer items-start gap-2 text-xs text-slate-200">
+                <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="mt-0.5 rounded border-slate-700 text-blue-600 focus:ring-blue-500" />
+                <span>Keep me signed in for 30 days<span className="block text-slate-400">Only on your own device. Otherwise you are signed out when you close the browser.</span></span>
+              </label>
 
               <button
                 type="submit"
@@ -179,10 +206,10 @@ export default function LoginPage() {
                 {loading ? (
                   <>
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                    Authenticating with Core ERP...
+                    Signing in to CERIMS...
                   </>
                 ) : (
-                  "Sign In to ERP Portal"
+                  "Sign In to CERIMS"
                 )}
               </button>
             </form>
@@ -225,12 +252,12 @@ export default function LoginPage() {
                 disabled={loading}
                 className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 transition-all flex items-center justify-center gap-2"
               >
-                {loading ? "Updating Password..." : "Update Password & Enter ERP"}
+                {loading ? "Updating Password..." : "Update Password & Enter CERIMS"}
               </button>
             </form>
           )}
 
-          {/* Quick Demo Role Switcher */}
+          {DEMO && !ticket && (
           <div className="mt-6 pt-5 border-t border-slate-700/80">
             <p className="text-[11px] font-semibold text-slate-400 mb-3 text-center uppercase tracking-wider">
               Select Demo Login Role:
@@ -259,9 +286,7 @@ export default function LoginPage() {
               </button>
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+          )}
+    </AuthFrame>
   );
 }
-

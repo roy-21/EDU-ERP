@@ -60,7 +60,7 @@ export default function AssistantOverviewPage() {
   const cards = stats ? [
     { label: "Questions asked", value: q.total },
     { label: "Answered automatically", value: `${q.answeredFromKnowledge + q.answeredFromErp}${q.automaticRate !== null ? ` (${q.automaticRate}%)` : ""}`, color: "text-green-700" },
-    { label: "From live ERP data", value: q.answeredFromErp },
+    { label: "From live CERIMS records", value: q.answeredFromErp },
     { label: "Unresolved", value: q.unresolved, color: q.unresolved ? "text-amber-700" : undefined },
     { label: "Forwarded to people", value: stats.escalations.total },
     { label: "Waiting for review", value: stats.reviews.pending, color: stats.reviews.pending ? "text-amber-700" : undefined },
@@ -71,7 +71,7 @@ export default function AssistantOverviewPage() {
   ] : [];
 
   return (
-    <SystemShell title="Assistant Analytics" crumbs={CRUMBS} subtitle="Answers from your approved documents and live ERP records. Unknown questions go to a person, and nothing is learnt without an admin's approval.">
+    <SystemShell title="Assistant Analytics" crumbs={CRUMBS} subtitle="Answers from your approved documents and live CERIMS records. Unknown questions go to a person, and nothing is learnt without an admin's approval.">
       <SectionTabs can={can} />
       <ErrorBanner message={overview.error} />
       <ProviderStatus status={status} />

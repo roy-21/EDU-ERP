@@ -1,9 +1,5 @@
+import { redirect } from "next/navigation";
 
-import ImportExportList from "../_components/ImportExportList";
-import { importExportPages } from "../_components/importExportData";
-
-export default function ExcelImportPage() {
-  return (
-    <ImportExportList config={importExportPages.excel} mode="excel" />
-  );
+export default function Page() {
+  redirect("/admin/import-export/csv-import");
 }

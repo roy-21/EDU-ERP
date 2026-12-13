@@ -1,6 +1,6 @@
-import IntegrationList from "../_components/IntegrationList";
-import { integrationPages } from "../_components/integrationData";
+import { redirect } from "next/navigation";
 
-export default function GraphqlPage() {
-  return <IntegrationList config={integrationPages.graphql} />;
+// Once a list of invented connections. Kept so an old link still leads somewhere.
+export default function Page() {
+  redirect("/admin/api");
 }

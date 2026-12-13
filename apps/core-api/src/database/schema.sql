@@ -1,5 +1,5 @@
 -- =========================================================================
--- Core ERP Database Schema (PostgreSQL 16)
+-- CERIMS Database Schema (PostgreSQL 16)
 -- Production Multi-Tenant Institutional Management System
 -- =========================================================================
 
@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS invoices (
 CREATE TABLE IF NOT EXISTS system_settings (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     institution_id UUID NOT NULL REFERENCES institutions(id) ON DELETE CASCADE,
-    system_name VARCHAR(255) DEFAULT 'NextGen Institutional ERP System',
+    system_name VARCHAR(255) DEFAULT 'CERIMS',
     support_email VARCHAR(255) DEFAULT 'support@institution.edu',
     support_phone VARCHAR(50) DEFAULT '+880 2 9876543',
     currency VARCHAR(10) DEFAULT 'BDT',
@@ -2258,3 +2258,3437 @@ CREATE POLICY voice_turns_tenant ON voice_turns
 
 -- Whether a question was typed or spoken in a voice call.
 ALTER TABLE ai_questions ADD COLUMN IF NOT EXISTS channel VARCHAR(10) NOT NULL DEFAULT 'TEXT';
+
+-- ---------------------------------------------------------------------------------
+-- Module 32 workflow: categories of questions, workload-based assignment, answer versions
+-- with review and correction, a timeline per question, leave of responsible persons,
+-- internal verification of AI answers, and token usage.
+-- ---------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS ai_categories (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(80) NOT NULL,
+    description VARCHAR(300) NOT NULL DEFAULT '',
+    keywords TEXT[] NOT NULL DEFAULT '{}',
+    deadline_hours INTEGER CHECK (deadline_hours BETWEEN 1 AND 2160),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_categories_name ON ai_categories (institution_id, LOWER(name));
+
+-- A responsible person handles the categories listed here, up to capacity open questions at once.
+ALTER TABLE ai_contacts ADD COLUMN IF NOT EXISTS category_ids TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE ai_contacts ADD COLUMN IF NOT EXISTS capacity INTEGER CHECK (capacity IS NULL OR capacity BETWEEN 1 AND 1000);
+ALTER TABLE ai_contacts ADD COLUMN IF NOT EXISTS last_assigned_at TIMESTAMP WITH TIME ZONE;
+CREATE INDEX IF NOT EXISTS ai_contacts_user ON ai_contacts (institution_id, user_id);
+CREATE INDEX IF NOT EXISTS ai_escalations_contact_open ON ai_escalations (contact_id) WHERE status IN ('WAITING_ADMIN', 'SENDING', 'SENT', 'FAILED');
+
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS category_id VARCHAR(64) REFERENCES ai_categories(id) ON DELETE SET NULL;
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS assignment_id VARCHAR(64);
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS due_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS correction_round INTEGER NOT NULL DEFAULT 0;
+-- UNANSWERED: the AI could not answer. VERIFICATION: a reviewer marked an AI answer wrong.
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS source VARCHAR(12) NOT NULL DEFAULT 'UNANSWERED';
+ALTER TABLE ai_escalations ADD COLUMN IF NOT EXISTS context_note VARCHAR(1000) NOT NULL DEFAULT '';
+
+-- Who held a question and when. At most one open assignment per question.
+CREATE TABLE IF NOT EXISTS ai_assignments (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    escalation_id VARCHAR(64) NOT NULL REFERENCES ai_escalations(id) ON DELETE CASCADE,
+    contact_id VARCHAR(64) REFERENCES ai_contacts(id) ON DELETE SET NULL,
+    contact_name VARCHAR(150) NOT NULL DEFAULT '',
+    user_id VARCHAR(64),
+    method VARCHAR(12) NOT NULL CHECK (method IN ('AUTO', 'MANUAL', 'CORRECTION', 'LEAVE')),
+    assigned_by VARCHAR(255) NOT NULL DEFAULT '',
+    reason VARCHAR(500) NOT NULL DEFAULT '',
+    assigned_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp(),
+    started_at TIMESTAMP WITH TIME ZONE,
+    submitted_at TIMESTAMP WITH TIME ZONE,
+    ended_at TIMESTAMP WITH TIME ZONE,
+    end_reason VARCHAR(20) NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ai_assignments_open ON ai_assignments (escalation_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS ai_assignments_escalation ON ai_assignments (escalation_id, assigned_at);
+CREATE INDEX IF NOT EXISTS ai_assignments_user ON ai_assignments (institution_id, user_id, assigned_at DESC);
+CREATE INDEX IF NOT EXISTS ai_assignments_contact_open ON ai_assignments (contact_id) WHERE ended_at IS NULL;
+
+-- Every answer submitted for a question. Never overwritten: an edit or a correction is a new version.
+CREATE TABLE IF NOT EXISTS ai_answer_versions (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    escalation_id VARCHAR(64) NOT NULL REFERENCES ai_escalations(id) ON DELETE CASCADE,
+    assignment_id VARCHAR(64) REFERENCES ai_assignments(id) ON DELETE SET NULL,
+    version INTEGER NOT NULL,
+    answer TEXT NOT NULL,
+    submitted_by_user VARCHAR(64),
+    submitted_by VARCHAR(150) NOT NULL DEFAULT '',
+    via VARCHAR(10) NOT NULL DEFAULT 'PANEL',
+    submitted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp(),
+    decision VARCHAR(12) NOT NULL DEFAULT 'PENDING' CHECK (decision IN ('PENDING', 'APPROVED', 'CORRECTION', 'REJECTED', 'SUPERSEDED')),
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_by_user VARCHAR(64),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    comment VARCHAR(2000) NOT NULL DEFAULT '',
+    UNIQUE (escalation_id, version)
+);
+CREATE INDEX IF NOT EXISTS ai_answer_versions_user ON ai_answer_versions (institution_id, submitted_by_user, submitted_at DESC);
+
+-- The timeline of each forwarded question. Only people connected to the question may read it.
+CREATE TABLE IF NOT EXISTS ai_workflow_events (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    escalation_id VARCHAR(64) NOT NULL REFERENCES ai_escalations(id) ON DELETE CASCADE,
+    question_id VARCHAR(64) NOT NULL,
+    action VARCHAR(30) NOT NULL,
+    actor_user_id VARCHAR(64),
+    actor_name VARCHAR(255) NOT NULL DEFAULT '',
+    from_user_id VARCHAR(64),
+    from_name VARCHAR(150) NOT NULL DEFAULT '',
+    to_user_id VARCHAR(64),
+    to_name VARCHAR(150) NOT NULL DEFAULT '',
+    version INTEGER,
+    comment VARCHAR(2000) NOT NULL DEFAULT '',
+    stage VARCHAR(20) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS ai_workflow_events_escalation ON ai_workflow_events (escalation_id, created_at);
+CREATE INDEX IF NOT EXISTS ai_workflow_events_tenant ON ai_workflow_events (institution_id, created_at DESC);
+
+-- A returned answer waits for its correction; it is not pending review.
+ALTER TABLE ai_reviews DROP CONSTRAINT IF EXISTS ai_reviews_status_check;
+ALTER TABLE ai_reviews ADD CONSTRAINT ai_reviews_status_check CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'RETURNED'));
+
+-- Leave of responsible persons: from everything, or from some categories only.
+CREATE TABLE IF NOT EXISTS ai_leaves (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL DEFAULT '',
+    title VARCHAR(150) NOT NULL,
+    reason VARCHAR(1000) NOT NULL,
+    leave_type VARCHAR(20) NOT NULL CHECK (leave_type IN ('CASUAL', 'SICK', 'ANNUAL', 'OFFICIAL', 'OTHER')),
+    scope VARCHAR(10) NOT NULL CHECK (scope IN ('FULL', 'CATEGORY')),
+    category_ids TEXT[] NOT NULL DEFAULT '{}',
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    comments VARCHAR(1000) NOT NULL DEFAULT '',
+    document_name VARCHAR(200) NOT NULL DEFAULT '',
+    document_type VARCHAR(100) NOT NULL DEFAULT '',
+    document_base64 TEXT,
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+    approved_start DATE,
+    approved_end DATE,
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_by_user VARCHAR(64),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+    activated_at TIMESTAMP WITH TIME ZONE,
+    expired_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (end_date >= start_date),
+    CHECK (approved_end IS NULL OR approved_end >= approved_start)
+);
+CREATE INDEX IF NOT EXISTS ai_leaves_tenant ON ai_leaves (institution_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_leaves_user ON ai_leaves (institution_id, user_id, status);
+
+CREATE TABLE IF NOT EXISTS ai_leave_events (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    leave_id VARCHAR(64) NOT NULL REFERENCES ai_leaves(id) ON DELETE CASCADE,
+    action VARCHAR(20) NOT NULL,
+    actor VARCHAR(255) NOT NULL DEFAULT '',
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS ai_leave_events_leave ON ai_leave_events (leave_id, created_at);
+
+-- What happens to a person's open questions when their leave starts, and the default deadline.
+ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS leave_policy VARCHAR(10) NOT NULL DEFAULT 'REASSIGN';
+ALTER TABLE ai_settings ADD COLUMN IF NOT EXISTS default_deadline_hours INTEGER;
+
+-- Internal check of AI answers by authorised staff. Never shown to the person who asked.
+CREATE TABLE IF NOT EXISTS ai_verifications (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    question_id VARCHAR(64) NOT NULL REFERENCES ai_questions(id) ON DELETE CASCADE,
+    verdict VARCHAR(3) NOT NULL CHECK (verdict IN ('YES', 'NO')),
+    comment VARCHAR(2000) NOT NULL DEFAULT '',
+    ai_answer TEXT NOT NULL DEFAULT '',
+    verified_by_user VARCHAR(64) NOT NULL,
+    verified_by VARCHAR(255) NOT NULL DEFAULT '',
+    escalation_id VARCHAR(64) REFERENCES ai_escalations(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS ai_verifications_question ON ai_verifications (question_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_verifications_tenant ON ai_verifications (institution_id, created_at DESC);
+
+-- Tokens each AI operation used, for the institution's and the platform's usage reports.
+CREATE TABLE IF NOT EXISTS ai_token_usage (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64),
+    user_role VARCHAR(64) NOT NULL DEFAULT '',
+    operation VARCHAR(20) NOT NULL,
+    model VARCHAR(80) NOT NULL DEFAULT '',
+    input_tokens INTEGER NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
+    output_tokens INTEGER NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
+    question_id VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ai_token_usage_tenant ON ai_token_usage (institution_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ai_token_usage_time ON ai_token_usage (created_at);
+
+-- How long the assistant took to answer, for service performance.
+ALTER TABLE ai_questions ADD COLUMN IF NOT EXISTS latency_ms INTEGER;
+
+-- ---------------------------------------------------------------------------------
+-- Application Management: every application (leave of a responsible person first) with a
+-- reference number, a step-by-step flow of signatures and approvals ending in the decision,
+-- and a timeline. Other modules own what an application is about; this owns its flow.
+-- ---------------------------------------------------------------------------------
+-- The flow an application type follows, set by the institution. steps is a list of
+-- { "kind": "SIGNATURE" | "APPROVAL", "label": text, "targetType": "USER" | "ROLE", "target": id }.
+CREATE TABLE IF NOT EXISTS app_flows (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    application_type VARCHAR(40) NOT NULL,
+    steps JSONB NOT NULL DEFAULT '[]',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, application_type)
+);
+
+CREATE TABLE IF NOT EXISTS app_applications (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reference_no VARCHAR(30) NOT NULL,
+    application_type VARCHAR(40) NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    summary VARCHAR(2000) NOT NULL DEFAULT '',
+    details JSONB NOT NULL DEFAULT '[]',
+    applicant_user_id VARCHAR(64) NOT NULL,
+    applicant_name VARCHAR(150) NOT NULL DEFAULT '',
+    status VARCHAR(12) NOT NULL DEFAULT 'IN_PROGRESS' CHECK (status IN ('IN_PROGRESS', 'APPROVED', 'REJECTED', 'CANCELLED')),
+    source_module VARCHAR(40) NOT NULL,
+    source_id VARCHAR(64) NOT NULL,
+    decision_permission VARCHAR(150) NOT NULL,
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, reference_no),
+    UNIQUE (source_module, source_id)
+);
+CREATE INDEX IF NOT EXISTS app_applications_tenant ON app_applications (institution_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS app_applications_applicant ON app_applications (institution_id, applicant_user_id, created_at DESC);
+
+-- The steps of one application, in order. Exactly one step is PENDING while it is in progress;
+-- the DECISION step is always last and opens when every step before it is done.
+CREATE TABLE IF NOT EXISTS app_steps (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    application_id VARCHAR(64) NOT NULL REFERENCES app_applications(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('SIGNATURE', 'APPROVAL', 'DECISION')),
+    label VARCHAR(150) NOT NULL DEFAULT '',
+    target_type VARCHAR(10) NOT NULL CHECK (target_type IN ('USER', 'ROLE', 'PERMISSION')),
+    target VARCHAR(150) NOT NULL,
+    target_name VARCHAR(150) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'PENDING', 'SIGNED', 'APPROVED', 'DECLINED', 'SKIPPED', 'REJECTED', 'CANCELLED')),
+    added_by VARCHAR(255) NOT NULL DEFAULT '',
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    requested_at TIMESTAMP WITH TIME ZONE,
+    acted_by_user VARCHAR(64),
+    acted_by_name VARCHAR(150) NOT NULL DEFAULT '',
+    acted_at TIMESTAMP WITH TIME ZONE,
+    comment VARCHAR(1000) NOT NULL DEFAULT '',
+    signature_kind VARCHAR(6) CHECK (signature_kind IN ('DRAWN', 'TYPED')),
+    signature_data TEXT,
+    signature_hash VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp(),
+    UNIQUE (application_id, position)
+);
+CREATE INDEX IF NOT EXISTS app_steps_pending ON app_steps (institution_id, target_type, target) WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS app_events (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    application_id VARCHAR(64) NOT NULL REFERENCES app_applications(id) ON DELETE CASCADE,
+    action VARCHAR(30) NOT NULL,
+    actor_user_id VARCHAR(64),
+    actor_name VARCHAR(255) NOT NULL DEFAULT '',
+    step_id VARCHAR(64),
+    comment VARCHAR(1000) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS app_events_application ON app_events (application_id, created_at);
+
+-- A responsible person's leave is an application.
+ALTER TABLE ai_leaves ADD COLUMN IF NOT EXISTS application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE SET NULL;
+
+-- Leave of students, applied for by the student or a linked guardian in the portal. Each one is
+-- an application (STUDENT_LEAVE) that goes through the institution's flow.
+CREATE TABLE IF NOT EXISTS student_leaves (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    student_no VARCHAR(64) NOT NULL,
+    student_name VARCHAR(150) NOT NULL DEFAULT '',
+    applied_by_user VARCHAR(64) NOT NULL,
+    applied_by_name VARCHAR(150) NOT NULL DEFAULT '',
+    applied_by_role VARCHAR(10) NOT NULL CHECK (applied_by_role IN ('STUDENT', 'GUARDIAN')),
+    leave_type VARCHAR(12) NOT NULL CHECK (leave_type IN ('SICK', 'FAMILY', 'PERSONAL', 'RELIGIOUS', 'OTHER')),
+    from_date DATE NOT NULL,
+    to_date DATE NOT NULL,
+    days INTEGER NOT NULL CHECK (days > 0),
+    reason VARCHAR(1000) NOT NULL,
+    document_name VARCHAR(200) NOT NULL DEFAULT '',
+    document_type VARCHAR(100) NOT NULL DEFAULT '',
+    document_base64 TEXT,
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED')),
+    approved_from DATE,
+    approved_to DATE,
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+    application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (to_date >= from_date),
+    CHECK (approved_to IS NULL OR approved_to >= approved_from)
+);
+CREATE INDEX IF NOT EXISTS student_leaves_student ON student_leaves (institution_id, LOWER(student_no), from_date DESC);
+
+-- Staff and teacher leave (HR) is an application too (HR_LEAVE).
+ALTER TABLE hr_leave_requests ADD COLUMN IF NOT EXISTS application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE SET NULL;
+
+-- Student requests in Application Management: transcript, certificate, ID card, hostel seat,
+-- scholarship and grievance. The student (or a guardian) applies in the portal; each is an
+-- application with its own flow, and once approved the office marks it issued or done.
+CREATE TABLE IF NOT EXISTS student_requests (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('TRANSCRIPT', 'CERTIFICATE', 'ID_CARD', 'HOSTEL_SEAT', 'SCHOLARSHIP', 'GRIEVANCE')),
+    student_no VARCHAR(64) NOT NULL,
+    student_name VARCHAR(150) NOT NULL DEFAULT '',
+    applied_by_user VARCHAR(64) NOT NULL,
+    applied_by_name VARCHAR(150) NOT NULL DEFAULT '',
+    applied_by_role VARCHAR(10) NOT NULL CHECK (applied_by_role IN ('STUDENT', 'GUARDIAN')),
+    title VARCHAR(200) NOT NULL,
+    answers JSONB NOT NULL DEFAULT '{}',
+    document_name VARCHAR(200) NOT NULL DEFAULT '',
+    document_type VARCHAR(100) NOT NULL DEFAULT '',
+    document_base64 TEXT,
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'COMPLETED')),
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+    completed_by VARCHAR(255) NOT NULL DEFAULT '',
+    completed_at TIMESTAMP WITH TIME ZONE,
+    completion_note VARCHAR(1000) NOT NULL DEFAULT '',
+    application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE SET NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_requests_student ON student_requests (institution_id, LOWER(student_no), created_at DESC);
+CREATE INDEX IF NOT EXISTS student_requests_kind ON student_requests (institution_id, kind, created_at DESC);
+
+-- Email to whoever a step now waits for, and to the applicant once it is decided; sent by a
+-- background job, so these mark what has gone out.
+-- What was already waiting or decided before notifications existed is not emailed now.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'app_steps' AND column_name = 'notified_at') THEN
+        ALTER TABLE app_steps ADD COLUMN notified_at TIMESTAMP WITH TIME ZONE;
+        UPDATE app_steps SET notified_at = NOW() WHERE status <> 'WAITING';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'app_applications' AND column_name = 'applicant_notified_at') THEN
+        ALTER TABLE app_applications ADD COLUMN applicant_notified_at TIMESTAMP WITH TIME ZONE;
+        UPDATE app_applications SET applicant_notified_at = NOW() WHERE status <> 'IN_PROGRESS';
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS app_steps_to_notify ON app_steps (requested_at) WHERE status = 'PENDING' AND notified_at IS NULL;
+
+-- An approved hostel seat request opens a hostel application (allocation) for the warden; a
+-- scholarship's award is recorded with the waivers it put on the student's invoices.
+ALTER TABLE student_requests ADD COLUMN IF NOT EXISTS hostel_allocation_id VARCHAR(64);
+ALTER TABLE student_requests ADD COLUMN IF NOT EXISTS award JSONB;
+
+-- =========================================================================
+-- Student identity registry (Module 03). One lifelong identity per person, shared by every
+-- institution; acad_students is that person's enrollment at one institution. The permanent
+-- Student ID (student_uid) is issued once the identity is verified and never changes.
+-- An identity outlives its enrollments, so it does not belong to any one tenant.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS student_identities (
+    id VARCHAR(64) PRIMARY KEY,
+    student_uid VARCHAR(24) UNIQUE,
+    name_en VARCHAR(150) NOT NULL,
+    name_bn VARCHAR(150) NOT NULL DEFAULT '',
+    date_of_birth DATE,
+    gender VARCHAR(10) NOT NULL DEFAULT '',
+    birth_reg_no VARCHAR(17),
+    nid VARCHAR(17),
+    blood_group VARCHAR(3) NOT NULL DEFAULT '',
+    nationality VARCHAR(60) NOT NULL DEFAULT '',
+    religion VARCHAR(40) NOT NULL DEFAULT '',
+    present_address VARCHAR(500) NOT NULL DEFAULT '',
+    permanent_address VARCHAR(500) NOT NULL DEFAULT '',
+    phone VARCHAR(30),
+    email VARCHAR(255),
+    father JSONB NOT NULL DEFAULT '{}',
+    mother JSONB NOT NULL DEFAULT '{}',
+    emergency_contact JSONB NOT NULL DEFAULT '{}',
+    medical_notes VARCHAR(2000) NOT NULL DEFAULT '',
+    special_needs VARCHAR(2000) NOT NULL DEFAULT '',
+    status VARCHAR(12) NOT NULL DEFAULT 'UNVERIFIED' CHECK (status IN ('UNVERIFIED', 'VERIFIED')),
+    verified_at TIMESTAMP WITH TIME ZONE,
+    verified_by VARCHAR(255) NOT NULL DEFAULT '',
+    verified_institution_id VARCHAR(64),
+    created_institution_id VARCHAR(64),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (status = 'UNVERIFIED' OR student_uid IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS student_identities_birth_reg ON student_identities (birth_reg_no) WHERE birth_reg_no IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS student_identities_nid ON student_identities (nid) WHERE nid IS NOT NULL;
+CREATE INDEX IF NOT EXISTS student_identities_dob ON student_identities (date_of_birth);
+
+-- The enrollment side: roll number, earlier schooling and the institution's own extra fields.
+ALTER TABLE acad_students ADD COLUMN IF NOT EXISTS identity_id VARCHAR(64) REFERENCES student_identities(id);
+ALTER TABLE acad_students ADD COLUMN IF NOT EXISTS roll_no VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE acad_students ADD COLUMN IF NOT EXISTS previous_education JSONB NOT NULL DEFAULT '[]';
+ALTER TABLE acad_students ADD COLUMN IF NOT EXISTS custom_answers JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE acad_students ADD COLUMN IF NOT EXISTS custom_form_version INTEGER;
+CREATE INDEX IF NOT EXISTS acad_students_identity ON acad_students (identity_id);
+
+-- Every student admitted before the registry gets an unverified identity from their record.
+INSERT INTO student_identities (id, name_en, date_of_birth, gender, present_address, phone, email, created_institution_id, created_by, created_at)
+SELECT 'sid-' || st.id, st.full_name, st.date_of_birth, st.gender, st.address, st.phone, st.email, st.institution_id, st.created_by, st.created_at
+FROM acad_students st WHERE st.identity_id IS NULL
+ON CONFLICT (id) DO NOTHING;
+UPDATE acad_students SET identity_id = 'sid-' || id WHERE identity_id IS NULL;
+
+-- Photos and admission papers. A photo type keeps one file; papers can be many.
+CREATE TABLE IF NOT EXISTS student_documents (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    document_type VARCHAR(30) NOT NULL,
+    title VARCHAR(150) NOT NULL DEFAULT '',
+    file_name VARCHAR(200) NOT NULL,
+    mime_type VARCHAR(50) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    content BYTEA NOT NULL,
+    uploaded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_documents_identity ON student_documents (identity_id, document_type);
+CREATE UNIQUE INDEX IF NOT EXISTS student_documents_one_photo ON student_documents (identity_id, document_type)
+    WHERE document_type IN ('STUDENT_PHOTO', 'FATHER_PHOTO', 'MOTHER_PHOTO');
+
+-- Who did what to an identity, and who looked at its sensitive details, from any institution.
+CREATE TABLE IF NOT EXISTS student_identity_events (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    actor_id VARCHAR(64) NOT NULL DEFAULT '',
+    actor_email VARCHAR(255) NOT NULL DEFAULT '',
+    action VARCHAR(30) NOT NULL,
+    detail VARCHAR(2000) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_identity_events_by_identity ON student_identity_events (identity_id, created_at DESC);
+
+-- Each institution decides which admission fields are required, optional or not asked; its own
+-- extra fields live in a form-builder form (purpose STUDENT_ADMISSION).
+CREATE TABLE IF NOT EXISTS student_admission_settings (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    fields JSONB NOT NULL DEFAULT '{}',
+    custom_form_id VARCHAR(64) REFERENCES erp_forms(id) ON DELETE SET NULL,
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'erp_forms_purpose_check' AND pg_get_constraintdef(oid) LIKE '%STUDENT_ADMISSION%') THEN
+        ALTER TABLE erp_forms DROP CONSTRAINT IF EXISTS erp_forms_purpose_check;
+        ALTER TABLE erp_forms ADD CONSTRAINT erp_forms_purpose_check CHECK (purpose IN ('GENERAL', 'USER_PROFILE', 'FEATURE', 'STUDENT_ADMISSION'));
+    END IF;
+END $$;
+
+-- =========================================================================
+-- Module 03, phase 2: class-wise history and promotion. Every placement of a student in a
+-- section is a row that is closed, never edited, when the student moves on; the closing row keeps
+-- the term's GPA, attendance and course results as they were.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS acad_student_terms (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    identity_id VARCHAR(64),
+    section_id VARCHAR(64) NOT NULL REFERENCES acad_sections(id),
+    program_id VARCHAR(64) NOT NULL REFERENCES acad_programs(id),
+    session_id VARCHAR(64) NOT NULL REFERENCES acad_sessions(id),
+    term_no INTEGER NOT NULL,
+    roll_no VARCHAR(20) NOT NULL DEFAULT '',
+    started_on DATE NOT NULL DEFAULT CURRENT_DATE,
+    ended_on DATE,
+    how_started VARCHAR(12) NOT NULL DEFAULT 'ADMITTED' CHECK (how_started IN ('ADMITTED', 'PROMOTED', 'CONDITIONAL', 'REPEATING', 'MOVED', 'READMITTED')),
+    outcome VARCHAR(12) NOT NULL DEFAULT 'IN_PROGRESS' CHECK (outcome IN ('IN_PROGRESS', 'PROMOTED', 'CONDITIONAL', 'DETAINED', 'GRADUATED', 'MOVED', 'LEFT')),
+    gpa NUMERIC(4,2),
+    attendance_percent NUMERIC(5,2),
+    failed_courses INTEGER,
+    results JSONB NOT NULL DEFAULT '[]',
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS acad_student_terms_one_open ON acad_student_terms (student_id) WHERE outcome = 'IN_PROGRESS';
+CREATE INDEX IF NOT EXISTS acad_student_terms_by_student ON acad_student_terms (student_id, started_on);
+CREATE INDEX IF NOT EXISTS acad_student_terms_by_section ON acad_student_terms (section_id);
+
+-- Students already placed get their current placement as the first row.
+INSERT INTO acad_student_terms (id, institution_id, student_id, identity_id, section_id, program_id, session_id, term_no, roll_no, started_on, outcome, ended_on)
+SELECT 'term-' || st.id, st.institution_id, st.id, st.identity_id, s.id, s.program_id, s.session_id, s.term_no, st.roll_no, st.admission_date,
+       CASE WHEN st.status IN ('ACTIVE', 'SUSPENDED') THEN 'IN_PROGRESS' WHEN st.status = 'GRADUATED' THEN 'GRADUATED' ELSE 'LEFT' END,
+       CASE WHEN st.status IN ('ACTIVE', 'SUSPENDED') THEN NULL ELSE st.updated_at::date END
+FROM acad_students st JOIN acad_sections s ON s.id = st.section_id
+WHERE NOT EXISTS (SELECT 1 FROM acad_student_terms t WHERE t.student_id = st.id)
+ON CONFLICT (id) DO NOTHING;
+
+-- The lifecycle: transferred out (phase 3) and alumni after graduating.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'acad_students_status_check' AND pg_get_constraintdef(oid) LIKE '%ALUMNI%') THEN
+        ALTER TABLE acad_students DROP CONSTRAINT IF EXISTS acad_students_status_check;
+        ALTER TABLE acad_students ALTER COLUMN status TYPE VARCHAR(12);
+        ALTER TABLE acad_students ADD CONSTRAINT acad_students_status_check CHECK (status IN ('ACTIVE', 'SUSPENDED', 'GRADUATED', 'DROPPED', 'TRANSFERRED', 'ALUMNI'));
+    END IF;
+END $$;
+
+-- Promotion rules: the institution's default (program_key '') and, if wanted, one per program.
+CREATE TABLE IF NOT EXISTS acad_promotion_rules (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    program_key VARCHAR(64) NOT NULL DEFAULT '',
+    min_attendance NUMERIC(5,2) NOT NULL DEFAULT 0 CHECK (min_attendance BETWEEN 0 AND 100),
+    min_gpa NUMERIC(4,2),
+    max_failed_to_promote INTEGER NOT NULL DEFAULT 0 CHECK (max_failed_to_promote >= 0),
+    max_failed_conditional INTEGER NOT NULL DEFAULT 0 CHECK (max_failed_conditional >= 0),
+    require_published BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (institution_id, program_key)
+);
+
+-- =========================================================================
+-- Module 03, phase 3: transfer between institutions. The old institution releases the student
+-- (an application with its signature flow), issues a transfer certificate and, for the family,
+-- a one-time transfer code. Another institution sees the record only with a grant: by that code,
+-- or by the old institution approving its request. It then admits the same identity.
+-- =========================================================================
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'acad_student_terms_outcome_check' AND pg_get_constraintdef(oid) LIKE '%TRANSFERRED%') THEN
+        ALTER TABLE acad_student_terms DROP CONSTRAINT IF EXISTS acad_student_terms_outcome_check;
+        ALTER TABLE acad_student_terms ADD CONSTRAINT acad_student_terms_outcome_check
+            CHECK (outcome IN ('IN_PROGRESS', 'PROMOTED', 'CONDITIONAL', 'DETAINED', 'GRADUATED', 'MOVED', 'LEFT', 'TRANSFERRED'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'acad_student_terms_how_started_check' AND pg_get_constraintdef(oid) LIKE '%TRANSFERRED_IN%') THEN
+        ALTER TABLE acad_student_terms DROP CONSTRAINT IF EXISTS acad_student_terms_how_started_check;
+        ALTER TABLE acad_student_terms ALTER COLUMN how_started TYPE VARCHAR(16);
+        ALTER TABLE acad_student_terms ADD CONSTRAINT acad_student_terms_how_started_check
+            CHECK (how_started IN ('ADMITTED', 'PROMOTED', 'CONDITIONAL', 'REPEATING', 'MOVED', 'READMITTED', 'TRANSFERRED_IN'));
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS student_transfers (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    from_institution_id VARCHAR(64) NOT NULL,
+    from_student_id VARCHAR(64),
+    student_no VARCHAR(40) NOT NULL DEFAULT '',
+    student_name VARCHAR(150) NOT NULL DEFAULT '',
+    reason VARCHAR(500) NOT NULL,
+    destination VARCHAR(200) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'RELEASED', 'REJECTED', 'CANCELLED', 'COMPLETED')),
+    application_id VARCHAR(64),
+    requested_by VARCHAR(255) NOT NULL DEFAULT '',
+    released_by VARCHAR(255) NOT NULL DEFAULT '',
+    released_at TIMESTAMP WITH TIME ZONE,
+    tc_number VARCHAR(30),
+    tc_document_id VARCHAR(64),
+    code_hash VARCHAR(64),
+    code_issued_at TIMESTAMP WITH TIME ZONE,
+    code_expires_at TIMESTAMP WITH TIME ZONE,
+    code_used_at TIMESTAMP WITH TIME ZONE,
+    to_institution_id VARCHAR(64),
+    joined_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS student_transfers_one_open ON student_transfers (identity_id) WHERE status IN ('PENDING', 'RELEASED');
+CREATE INDEX IF NOT EXISTS student_transfers_by_institution ON student_transfers (from_institution_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS student_transfers_tc_number ON student_transfers (from_institution_id, tc_number) WHERE tc_number IS NOT NULL;
+
+-- Another institution asking to see a student's record, decided by the institution holding it.
+CREATE TABLE IF NOT EXISTS student_access_requests (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    holder_institution_id VARCHAR(64) NOT NULL,
+    requester_institution_id VARCHAR(64) NOT NULL,
+    requested_by VARCHAR(255) NOT NULL DEFAULT '',
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'WITHDRAWN')),
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(500) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS student_access_requests_one_pending ON student_access_requests (identity_id, requester_institution_id) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS student_access_requests_holder ON student_access_requests (holder_institution_id, status, created_at DESC);
+
+-- Which institutions may see an identity's record beyond their own enrollment.
+CREATE TABLE IF NOT EXISTS student_access_grants (
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    granted_via VARCHAR(16) NOT NULL CHECK (granted_via IN ('TRANSFER_CODE', 'APPROVAL')),
+    granted_by VARCHAR(255) NOT NULL DEFAULT '',
+    granted_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (identity_id, institution_id)
+);
+
+-- =========================================================================
+-- Module 03, phase 4: lifelong health record. It belongs to the identity, so it follows the
+-- student to every institution; each entry keeps where and by whom it was recorded.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS student_health_profiles (
+    identity_id VARCHAR(64) PRIMARY KEY REFERENCES student_identities(id) ON DELETE CASCADE,
+    allergies JSONB NOT NULL DEFAULT '[]',
+    conditions JSONB NOT NULL DEFAULT '[]',
+    medications VARCHAR(1000) NOT NULL DEFAULT '',
+    emergency_instructions VARCHAR(1000) NOT NULL DEFAULT '',
+    disabilities VARCHAR(1000) NOT NULL DEFAULT '',
+    doctor VARCHAR(300) NOT NULL DEFAULT '',
+    updated_institution_id VARCHAR(64),
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS student_vaccinations (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    vaccine VARCHAR(120) NOT NULL,
+    dose VARCHAR(40) NOT NULL DEFAULT '',
+    given_on DATE NOT NULL,
+    given_by VARCHAR(200) NOT NULL DEFAULT '',
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    recorded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_vaccinations_by_identity ON student_vaccinations (identity_id, given_on DESC);
+
+CREATE TABLE IF NOT EXISTS student_health_checkups (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    checked_on DATE NOT NULL,
+    height_cm NUMERIC(5,1),
+    weight_kg NUMERIC(5,1),
+    vision VARCHAR(40) NOT NULL DEFAULT '',
+    blood_pressure VARCHAR(20) NOT NULL DEFAULT '',
+    dental VARCHAR(200) NOT NULL DEFAULT '',
+    findings VARCHAR(1000) NOT NULL DEFAULT '',
+    advice VARCHAR(1000) NOT NULL DEFAULT '',
+    checked_by VARCHAR(200) NOT NULL DEFAULT '',
+    recorded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_health_checkups_by_identity ON student_health_checkups (identity_id, checked_on DESC);
+
+-- =========================================================================
+-- Module 03, phase 5: skills, achievements and a public digital CV. The student keeps them
+-- (from the portal); an institution may confirm an item, which marks it verified. Changing a
+-- verified item makes it self-declared again. The public profile shows only what the student
+-- chose, and never birth registration, NID, parents, addresses, phones, health or fees.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS student_portfolio_items (
+    id VARCHAR(64) PRIMARY KEY,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('SKILL', 'ACHIEVEMENT', 'EXPERIENCE')),
+    category VARCHAR(20) NOT NULL,
+    title VARCHAR(150) NOT NULL,
+    level VARCHAR(12) NOT NULL DEFAULT '',
+    organization VARCHAR(150) NOT NULL DEFAULT '',
+    date_from DATE,
+    date_to DATE,
+    description VARCHAR(2000) NOT NULL DEFAULT '',
+    external_reference VARCHAR(300) NOT NULL DEFAULT '',
+    is_public BOOLEAN NOT NULL DEFAULT TRUE,
+    verification VARCHAR(20) NOT NULL DEFAULT 'SELF_DECLARED' CHECK (verification IN ('SELF_DECLARED', 'INSTITUTION_VERIFIED', 'EXTERNALLY_VERIFIED')),
+    verified_by VARCHAR(255) NOT NULL DEFAULT '',
+    verified_institution_id VARCHAR(64),
+    verified_at TIMESTAMP WITH TIME ZONE,
+    verification_note VARCHAR(500) NOT NULL DEFAULT '',
+    added_by VARCHAR(255) NOT NULL DEFAULT '',
+    added_institution_id VARCHAR(64),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS student_portfolio_items_by_identity ON student_portfolio_items (identity_id, kind, date_from DESC);
+
+-- Proof for an item: an uploaded file, or a link (GitHub, portfolio, video, result page).
+CREATE TABLE IF NOT EXISTS student_portfolio_evidence (
+    id VARCHAR(64) PRIMARY KEY,
+    item_id VARCHAR(64) NOT NULL REFERENCES student_portfolio_items(id) ON DELETE CASCADE,
+    identity_id VARCHAR(64) NOT NULL REFERENCES student_identities(id) ON DELETE CASCADE,
+    kind VARCHAR(4) NOT NULL CHECK (kind IN ('FILE', 'LINK')),
+    label VARCHAR(150) NOT NULL DEFAULT '',
+    url VARCHAR(500),
+    file_name VARCHAR(200),
+    mime_type VARCHAR(50),
+    size_bytes INTEGER,
+    content BYTEA,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK ((kind = 'LINK' AND url IS NOT NULL) OR (kind = 'FILE' AND content IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS student_portfolio_evidence_by_item ON student_portfolio_evidence (item_id);
+
+-- The public profile: off, by private link only, or public at /student/<permanent ID>.
+CREATE TABLE IF NOT EXISTS student_public_profiles (
+    identity_id VARCHAR(64) PRIMARY KEY REFERENCES student_identities(id) ON DELETE CASCADE,
+    visibility VARCHAR(8) NOT NULL DEFAULT 'OFF' CHECK (visibility IN ('OFF', 'LINK', 'PUBLIC')),
+    share_key VARCHAR(40) NOT NULL,
+    headline VARCHAR(150) NOT NULL DEFAULT '',
+    about VARCHAR(2000) NOT NULL DEFAULT '',
+    contact_email VARCHAR(255) NOT NULL DEFAULT '',
+    sections JSONB NOT NULL DEFAULT '{}',
+    views INTEGER NOT NULL DEFAULT 0,
+    last_viewed_at TIMESTAMP WITH TIME ZONE,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- =========================================================================
+-- Module 8: Digital Classroom & Learning Hub. Every class (a course taught to a section by a
+-- teacher) is a classroom: units of lessons, who may see them, progress, discussion, and AI help
+-- from the class's own materials. AI work is done by ai-api; its results are stored here.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS cls_units (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    description VARCHAR(2000) NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+    publish_at TIMESTAMP WITH TIME ZONE,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_units_by_class ON cls_units (class_id, position);
+
+CREATE TABLE IF NOT EXISTS cls_items (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    unit_id VARCHAR(64) NOT NULL REFERENCES cls_units(id) ON DELETE CASCADE,
+    kind VARCHAR(8) NOT NULL CHECK (kind IN ('VIDEO', 'FILE', 'LINK', 'TEXT')),
+    title VARCHAR(200) NOT NULL,
+    description VARCHAR(2000) NOT NULL DEFAULT '',
+    url VARCHAR(1000),
+    body TEXT,
+    file_name VARCHAR(200),
+    mime_type VARCHAR(80),
+    size_bytes INTEGER,
+    content BYTEA,
+    minutes INTEGER,
+    position INTEGER NOT NULL DEFAULT 0,
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+    publish_at TIMESTAMP WITH TIME ZONE,
+    allow_download BOOLEAN NOT NULL DEFAULT TRUE,
+    ai_status VARCHAR(12) NOT NULL DEFAULT 'NONE' CHECK (ai_status IN ('NONE', 'PENDING', 'READY', 'NO_TEXT', 'FAILED')),
+    ai_error VARCHAR(500) NOT NULL DEFAULT '',
+    ai_attempts INTEGER NOT NULL DEFAULT 0,
+    summary JSONB,
+    summary_status VARCHAR(10) NOT NULL DEFAULT 'NONE' CHECK (summary_status IN ('NONE', 'PENDING', 'DRAFT', 'PUBLISHED', 'FAILED')),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_items_by_unit ON cls_items (unit_id, position);
+CREATE INDEX IF NOT EXISTS cls_items_ai_pending ON cls_items (updated_at) WHERE ai_status = 'PENDING' OR summary_status = 'PENDING';
+
+-- Other sections that may also see a class (the class's own section always can).
+CREATE TABLE IF NOT EXISTS cls_shares (
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    section_id VARCHAR(64) NOT NULL REFERENCES acad_sections(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    added_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (class_id, section_id)
+);
+
+CREATE TABLE IF NOT EXISTS cls_progress (
+    item_id VARCHAR(64) NOT NULL REFERENCES cls_items(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    class_id VARCHAR(64) NOT NULL,
+    opens INTEGER NOT NULL DEFAULT 1,
+    first_opened_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    last_opened_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (item_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS cls_progress_by_class ON cls_progress (class_id, student_id);
+
+-- Passages of a class's materials, for answering questions from them.
+CREATE TABLE IF NOT EXISTS cls_chunks (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    item_id VARCHAR(64) NOT NULL REFERENCES cls_items(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    terms TEXT[] NOT NULL DEFAULT '{}',
+    embedding REAL[],
+    embedding_model VARCHAR(80) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS cls_chunks_by_class ON cls_chunks (class_id);
+
+CREATE TABLE IF NOT EXISTS cls_threads (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    item_id VARCHAR(64) REFERENCES cls_items(id) ON DELETE SET NULL,
+    author_user_id VARCHAR(64) NOT NULL,
+    author_name VARCHAR(150) NOT NULL DEFAULT '',
+    author_role VARCHAR(20) NOT NULL DEFAULT '',
+    title VARCHAR(200) NOT NULL,
+    body VARCHAR(4000) NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED', 'HIDDEN')),
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    from_ai BOOLEAN NOT NULL DEFAULT FALSE,
+    replies INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    last_activity_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_threads_by_class ON cls_threads (class_id, pinned DESC, last_activity_at DESC);
+
+CREATE TABLE IF NOT EXISTS cls_posts (
+    id VARCHAR(64) PRIMARY KEY,
+    thread_id VARCHAR(64) NOT NULL REFERENCES cls_threads(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    author_user_id VARCHAR(64) NOT NULL,
+    author_name VARCHAR(150) NOT NULL DEFAULT '',
+    author_role VARCHAR(20) NOT NULL DEFAULT '',
+    body VARCHAR(4000) NOT NULL,
+    is_answer BOOLEAN NOT NULL DEFAULT FALSE,
+    hidden BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_posts_by_thread ON cls_posts (thread_id, created_at);
+
+-- A question to the AI helper: answered from the class's materials, or passed to the teacher.
+CREATE TABLE IF NOT EXISTS cls_ai_questions (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL DEFAULT '',
+    student_id VARCHAR(64),
+    question VARCHAR(2000) NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ANSWERED', 'NOT_FOUND', 'FAILED')),
+    answer TEXT NOT NULL DEFAULT '',
+    sources JSONB NOT NULL DEFAULT '[]',
+    language VARCHAR(4) NOT NULL DEFAULT '',
+    thread_id VARCHAR(64) REFERENCES cls_threads(id) ON DELETE SET NULL,
+    helpful BOOLEAN,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error VARCHAR(500) NOT NULL DEFAULT '',
+    took_ms INTEGER,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    answered_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS cls_ai_questions_pending ON cls_ai_questions (created_at) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS cls_ai_questions_by_class ON cls_ai_questions (class_id, created_at DESC);
+
+-- Practice questions made by the AI from a lesson; students see them only after the teacher publishes.
+CREATE TABLE IF NOT EXISTS cls_practice_sets (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    item_id VARCHAR(64) REFERENCES cls_items(id) ON DELETE SET NULL,
+    title VARCHAR(200) NOT NULL,
+    question_count INTEGER NOT NULL DEFAULT 5,
+    questions JSONB NOT NULL DEFAULT '[]',
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DRAFT', 'PUBLISHED', 'FAILED')),
+    error VARCHAR(500) NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    published_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_practice_sets_by_class ON cls_practice_sets (class_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS cls_practice_attempts (
+    id VARCHAR(64) PRIMARY KEY,
+    set_id VARCHAR(64) NOT NULL REFERENCES cls_practice_sets(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL,
+    answers JSONB NOT NULL,
+    score INTEGER NOT NULL,
+    out_of INTEGER NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cls_practice_attempts_by_set ON cls_practice_attempts (set_id, student_id);
+
+-- When an AI job may be tried again: after a failure it waits longer each time.
+ALTER TABLE cls_items ADD COLUMN IF NOT EXISTS ai_next_try_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW();
+ALTER TABLE cls_ai_questions ADD COLUMN IF NOT EXISTS next_try_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW();
+ALTER TABLE cls_practice_sets ADD COLUMN IF NOT EXISTS next_try_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW();
+
+-- =========================================================================
+-- Module 7: Assignment & LMS. Graded work on a class (a course taught to a section): assignments
+-- with submissions, rubrics, a question bank and timed quizzes, a gradebook that can send marks
+-- to the exam marks sheet, similarity checks, and AI help through ai-api.
+-- =========================================================================
+CREATE TABLE IF NOT EXISTS lms_rubrics (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    description VARCHAR(1000) NOT NULL DEFAULT '',
+    criteria JSONB NOT NULL,
+    total_points NUMERIC(8,2) NOT NULL,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_by_user VARCHAR(64) NOT NULL DEFAULT '',
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS lms_assignments (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    instructions TEXT NOT NULL DEFAULT '',
+    submission_type VARCHAR(8) NOT NULL CHECK (submission_type IN ('FILE', 'TEXT', 'PAPER')),
+    max_marks NUMERIC(7,2) NOT NULL CHECK (max_marks > 0),
+    opens_at TIMESTAMP WITH TIME ZONE,
+    due_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    late_until TIMESTAMP WITH TIME ZONE,
+    late_penalty NUMERIC(5,2) NOT NULL DEFAULT 0 CHECK (late_penalty BETWEEN 0 AND 100),
+    allow_resubmit BOOLEAN NOT NULL DEFAULT TRUE,
+    rubric_id VARCHAR(64) REFERENCES lms_rubrics(id) ON DELETE SET NULL,
+    file_name VARCHAR(200),
+    mime_type VARCHAR(80),
+    size_bytes INTEGER,
+    content BYTEA,
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+    similarity_status VARCHAR(10) NOT NULL DEFAULT 'NONE' CHECK (similarity_status IN ('NONE', 'PENDING', 'DONE', 'FAILED')),
+    similarity_checked_at TIMESTAMP WITH TIME ZONE,
+    announced_at TIMESTAMP WITH TIME ZONE,
+    reminded_at TIMESTAMP WITH TIME ZONE,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lms_assignments_by_class ON lms_assignments (class_id, due_at);
+
+CREATE TABLE IF NOT EXISTS lms_extensions (
+    assignment_id VARCHAR(64) NOT NULL REFERENCES lms_assignments(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    due_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    reason VARCHAR(500) NOT NULL DEFAULT '',
+    granted_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (assignment_id, student_id)
+);
+
+CREATE TABLE IF NOT EXISTS lms_submissions (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    assignment_id VARCHAR(64) NOT NULL REFERENCES lms_assignments(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    body TEXT,
+    submitted_at TIMESTAMP WITH TIME ZONE,
+    paper_received_at TIMESTAMP WITH TIME ZONE,
+    versions INTEGER NOT NULL DEFAULT 0,
+    late_days INTEGER NOT NULL DEFAULT 0,
+    status VARCHAR(10) NOT NULL DEFAULT 'SUBMITTED' CHECK (status IN ('SUBMITTED', 'GRADED', 'RETURNED')),
+    marks NUMERIC(7,2),
+    penalty_percent NUMERIC(5,2) NOT NULL DEFAULT 0,
+    final_marks NUMERIC(7,2),
+    rubric_scores JSONB,
+    feedback TEXT NOT NULL DEFAULT '',
+    graded_by VARCHAR(255) NOT NULL DEFAULT '',
+    graded_at TIMESTAMP WITH TIME ZONE,
+    returned_at TIMESTAMP WITH TIME ZONE,
+    text_for_ai TEXT,
+    ai_draft JSONB,
+    ai_status VARCHAR(10) NOT NULL DEFAULT 'NONE' CHECK (ai_status IN ('NONE', 'PENDING', 'READY', 'FAILED')),
+    returned_notified_at TIMESTAMP WITH TIME ZONE,
+    UNIQUE (assignment_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS lms_submissions_by_assignment ON lms_submissions (assignment_id);
+
+CREATE TABLE IF NOT EXISTS lms_submission_files (
+    id VARCHAR(64) PRIMARY KEY,
+    submission_id VARCHAR(64) NOT NULL REFERENCES lms_submissions(id) ON DELETE CASCADE,
+    file_name VARCHAR(200) NOT NULL,
+    mime_type VARCHAR(80) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    content BYTEA NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lms_submission_files_by_submission ON lms_submission_files (submission_id);
+
+-- Which submissions read alike: shared five-word phrases, and similar meaning (ai-api embeddings).
+CREATE TABLE IF NOT EXISTS lms_similarity (
+    assignment_id VARCHAR(64) NOT NULL REFERENCES lms_assignments(id) ON DELETE CASCADE,
+    submission_id VARCHAR(64) NOT NULL REFERENCES lms_submissions(id) ON DELETE CASCADE,
+    other_submission_id VARCHAR(64) NOT NULL REFERENCES lms_submissions(id) ON DELETE CASCADE,
+    overlap NUMERIC(5,2) NOT NULL,
+    meaning NUMERIC(5,3),
+    PRIMARY KEY (submission_id, other_submission_id)
+);
+
+-- The question bank belongs to a course, so every section taught that course can use it.
+CREATE TABLE IF NOT EXISTS lms_questions (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    course_id VARCHAR(64) NOT NULL REFERENCES acad_courses(id) ON DELETE CASCADE,
+    type VARCHAR(10) NOT NULL CHECK (type IN ('MCQ', 'TRUE_FALSE', 'SHORT')),
+    text VARCHAR(2000) NOT NULL,
+    options JSONB NOT NULL DEFAULT '[]',
+    answer JSONB,
+    explanation VARCHAR(1000) NOT NULL DEFAULT '',
+    points NUMERIC(6,2) NOT NULL DEFAULT 1 CHECK (points > 0),
+    topic VARCHAR(120) NOT NULL DEFAULT '',
+    difficulty VARCHAR(8) NOT NULL DEFAULT 'MEDIUM' CHECK (difficulty IN ('EASY', 'MEDIUM', 'HARD')),
+    source VARCHAR(8) NOT NULL DEFAULT 'MANUAL' CHECK (source IN ('MANUAL', 'AI')),
+    status VARCHAR(8) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'REVIEW', 'ARCHIVED')),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lms_questions_by_course ON lms_questions (course_id, status);
+
+CREATE TABLE IF NOT EXISTS lms_quizzes (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    instructions VARCHAR(4000) NOT NULL DEFAULT '',
+    opens_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    closes_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    minutes INTEGER NOT NULL CHECK (minutes BETWEEN 1 AND 300),
+    attempts_allowed INTEGER NOT NULL DEFAULT 1 CHECK (attempts_allowed BETWEEN 1 AND 5),
+    shuffle BOOLEAN NOT NULL DEFAULT TRUE,
+    show_answers VARCHAR(14) NOT NULL DEFAULT 'AFTER_CLOSE' CHECK (show_answers IN ('AFTER_SUBMIT', 'AFTER_CLOSE', 'NEVER')),
+    question_ids JSONB NOT NULL DEFAULT '[]',
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED')),
+    announced_at TIMESTAMP WITH TIME ZONE,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (closes_at > opens_at)
+);
+CREATE INDEX IF NOT EXISTS lms_quizzes_by_class ON lms_quizzes (class_id, opens_at);
+
+-- The questions as they were when the quiz was published; later edits to the bank do not change them.
+CREATE TABLE IF NOT EXISTS lms_quiz_questions (
+    quiz_id VARCHAR(64) NOT NULL REFERENCES lms_quizzes(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    question_id VARCHAR(64),
+    question JSONB NOT NULL,
+    points NUMERIC(6,2) NOT NULL,
+    PRIMARY KEY (quiz_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS lms_quiz_attempts (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    quiz_id VARCHAR(64) NOT NULL REFERENCES lms_quizzes(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    question_order JSONB NOT NULL,
+    option_orders JSONB NOT NULL DEFAULT '{}',
+    answers JSONB NOT NULL DEFAULT '{}',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    deadline_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    submitted_at TIMESTAMP WITH TIME ZONE,
+    status VARCHAR(14) NOT NULL DEFAULT 'IN_PROGRESS' CHECK (status IN ('IN_PROGRESS', 'NEEDS_MARKING', 'GRADED')),
+    marks JSONB NOT NULL DEFAULT '{}',
+    score NUMERIC(8,2),
+    out_of NUMERIC(8,2) NOT NULL,
+    UNIQUE (quiz_id, student_id, number)
+);
+CREATE INDEX IF NOT EXISTS lms_quiz_attempts_by_quiz ON lms_quiz_attempts (quiz_id, student_id);
+
+-- AI work for this module, done by ai-api one job at a time: questions for the bank, a feedback
+-- draft for a submission, or a similarity check of an assignment.
+CREATE TABLE IF NOT EXISTS lms_ai_jobs (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('QUESTIONS', 'FEEDBACK', 'SIMILARITY')),
+    target_id VARCHAR(64) NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}',
+    status VARCHAR(8) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'FAILED')),
+    result JSONB,
+    error VARCHAR(500) NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_try_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS lms_ai_jobs_pending ON lms_ai_jobs (next_try_at) WHERE status = 'PENDING';
+CREATE INDEX IF NOT EXISTS lms_ai_jobs_by_target ON lms_ai_jobs (target_id, created_at DESC);
+
+-- Marks sent from the gradebook to an exam's marks sheet, for the record.
+CREATE TABLE IF NOT EXISTS lms_mark_transfers (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    assessment_id VARCHAR(64) NOT NULL REFERENCES acad_assessments(id) ON DELETE CASCADE,
+    items JSONB NOT NULL,
+    students INTEGER NOT NULL,
+    sent_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- ======================================================================
+-- Institution profile: where a subscriber is and what it has. The national
+-- dashboard and the resource allocator read it. Counts the modules already
+-- know (students, teachers, books, seats) are taken from them; the *_reported
+-- columns are for subscribers that do not use those modules.
+-- ======================================================================
+
+CREATE TABLE IF NOT EXISTS erp_institution_profiles (
+    tenant_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    country VARCHAR(60) NOT NULL DEFAULT 'Bangladesh',
+    division VARCHAR(60) NOT NULL DEFAULT '',
+    district VARCHAR(60) NOT NULL DEFAULT '',
+    upazila VARCHAR(100) NOT NULL DEFAULT '',
+    area VARCHAR(12) NOT NULL DEFAULT '' CHECK (area IN ('', 'URBAN', 'SEMI_URBAN', 'RURAL', 'REMOTE')),
+    latitude NUMERIC(9,6) CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
+    longitude NUMERIC(9,6) CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    eiin VARCHAR(12) NOT NULL DEFAULT '',
+    established_year INTEGER CHECK (established_year IS NULL OR established_year BETWEEN 1800 AND 2200),
+    ownership VARCHAR(12) NOT NULL DEFAULT '' CHECK (ownership IN ('', 'GOVERNMENT', 'MPO', 'PRIVATE', 'NGO', 'RELIGIOUS', 'OTHER')),
+    levels TEXT[] NOT NULL DEFAULT '{}',
+    shifts INTEGER CHECK (shifts IS NULL OR shifts BETWEEN 1 AND 3),
+    classrooms INTEGER CHECK (classrooms IS NULL OR classrooms BETWEEN 0 AND 100000),
+    science_labs INTEGER CHECK (science_labs IS NULL OR science_labs BETWEEN 0 AND 10000),
+    computer_labs INTEGER CHECK (computer_labs IS NULL OR computer_labs BETWEEN 0 AND 10000),
+    computers INTEGER CHECK (computers IS NULL OR computers BETWEEN 0 AND 1000000),
+    has_electricity BOOLEAN,
+    has_internet BOOLEAN,
+    has_safe_water BOOLEAN,
+    has_separate_toilets BOOLEAN,
+    has_ramp BOOLEAN,
+    students_reported INTEGER CHECK (students_reported IS NULL OR students_reported BETWEEN 0 AND 10000000),
+    teachers_reported INTEGER CHECK (teachers_reported IS NULL OR teachers_reported BETWEEN 0 AND 1000000),
+    books_reported INTEGER CHECK (books_reported IS NULL OR books_reported BETWEEN 0 AND 100000000),
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_institution_profiles_place ON erp_institution_profiles (country, division, district);
+
+-- Every saved version, for year-on-year comparison and the research record.
+CREATE TABLE IF NOT EXISTS erp_institution_profile_history (
+    id VARCHAR(64) PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    snapshot JSONB NOT NULL,
+    saved_by VARCHAR(255) NOT NULL DEFAULT '',
+    saved_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_institution_profile_history ON erp_institution_profile_history (tenant_id, saved_at DESC);
+
+-- ======================================================================
+-- Links between an education authority and an institution. The authority
+-- asks; the institution's admin accepts (choosing what it shares), declines,
+-- or ends the link at any time. Only totals are ever shared, never a person.
+-- ======================================================================
+
+CREATE TABLE IF NOT EXISTS erp_authority_links (
+    id VARCHAR(64) PRIMARY KEY,
+    authority_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ACTIVE', 'DECLINED', 'WITHDRAWN', 'ENDED')),
+    requested_shares TEXT[] NOT NULL DEFAULT '{}',
+    shares TEXT[] NOT NULL DEFAULT '{}',
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    requested_by VARCHAR(255) NOT NULL DEFAULT '',
+    requested_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(1000) NOT NULL DEFAULT '',
+    ended_by VARCHAR(255) NOT NULL DEFAULT '',
+    ended_at TIMESTAMP WITH TIME ZONE,
+    end_reason VARCHAR(1000) NOT NULL DEFAULT '',
+    CHECK (authority_id <> institution_id)
+);
+-- One open request or live link per pair; past ones stay as history.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_authority_links_open ON erp_authority_links (authority_id, institution_id) WHERE status IN ('PENDING', 'ACTIVE');
+CREATE INDEX IF NOT EXISTS idx_authority_links_institution ON erp_authority_links (institution_id, status);
+
+-- ======================================================================
+-- Smart Resource Allocator runs. Each run keeps the exact input (each
+-- institution's indicators, from what it shares), the settings and the
+-- result, so it can be checked and repeated. An approved run is final.
+-- ======================================================================
+
+CREATE TABLE IF NOT EXISTS alloc_runs (
+    id VARCHAR(64) PRIMARY KEY,
+    authority_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    resource VARCHAR(12) NOT NULL CHECK (resource IN ('FUNDS', 'COMPUTERS', 'BOOKS', 'TEACHERS', 'CLASSROOMS')),
+    total BIGINT NOT NULL CHECK (total >= 0),
+    method VARCHAR(8) NOT NULL CHECK (method IN ('SAW', 'TOPSIS')),
+    distribute VARCHAR(12) NOT NULL CHECK (distribute IN ('NEED_X_SIZE', 'NEED_ONLY')),
+    settings JSONB NOT NULL,
+    input JSONB NOT NULL,
+    result JSONB NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'APPROVED')),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    approved_by VARCHAR(255) NOT NULL DEFAULT '',
+    approved_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_alloc_runs_authority ON alloc_runs (authority_id, created_at DESC);
+
+-- ======================================================================
+-- Early-warning scores, one per student per day it is worked out. Kept so
+-- the school sees whether a student is getting better or worse, and so that,
+-- once real outcomes exist (who left, who stayed), a model can be trained and
+-- tested on them instead of on rules.
+-- ======================================================================
+
+CREATE TABLE IF NOT EXISTS risk_snapshots (
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    taken_on DATE NOT NULL,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    indicators JSONB NOT NULL,
+    score NUMERIC(5,1) NOT NULL,
+    level VARCHAR(16) NOT NULL,
+    coverage NUMERIC(4,3) NOT NULL,
+    PRIMARY KEY (student_id, taken_on)
+);
+CREATE INDEX IF NOT EXISTS idx_risk_snapshots_institution ON risk_snapshots (institution_id, taken_on DESC);
+
+-- ======================================================================
+-- Institution totals, worked out once and kept: the authority dashboard,
+-- the allocator and the forecasts read these instead of counting every
+-- record on every request. What an authority may see is still decided by
+-- the link's shares when they are read. One copy a day is kept as history.
+-- ======================================================================
+
+CREATE TABLE IF NOT EXISTS inst_stats (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    stats JSONB NOT NULL,
+    computed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    took_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS inst_stats_history (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    on_date DATE NOT NULL,
+    stats JSONB NOT NULL,
+    PRIMARY KEY (institution_id, on_date)
+);
+
+-- Lookups by class (results, rosters) and by institution and day (attendance totals).
+CREATE INDEX IF NOT EXISTS idx_acad_assessments_class ON acad_assessments (class_id);
+CREATE INDEX IF NOT EXISTS idx_acad_attendance_sessions_inst_day ON acad_attendance_sessions (institution_id, held_on);
+
+-- ======================================================================
+-- Library, part 2: every physical copy, reservations, e-books and the
+-- digital repository, scans (QR and RFID), stock checks and reminders.
+-- ======================================================================
+
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS hold_days INTEGER NOT NULL DEFAULT 3 CHECK (hold_days BETWEEN 1 AND 30);
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS max_holds INTEGER NOT NULL DEFAULT 3 CHECK (max_holds BETWEEN 0 AND 20);
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS lost_fee NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (lost_fee >= 0);
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS self_checkout BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS self_renew BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS reminders BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS ebook_loan_days INTEGER NOT NULL DEFAULT 14 CHECK (ebook_loan_days BETWEEN 1 AND 90);
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS accession_prefix VARCHAR(10) NOT NULL DEFAULT 'ACC';
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS next_accession INTEGER NOT NULL DEFAULT 1;
+
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS call_number VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS language VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS published_year INTEGER CHECK (published_year BETWEEN 1400 AND 2200);
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS pages INTEGER CHECK (pages BETWEEN 1 AND 100000);
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS price NUMERIC(10,2) CHECK (price >= 0);
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS keywords VARCHAR(500) NOT NULL DEFAULT '';
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS summary TEXT NOT NULL DEFAULT '';
+-- total_copies now counts the copies still held (not lost or withdrawn); the copies are the record.
+
+-- One physical copy. Its accession number is printed as a QR label; an RFID tag is optional.
+CREATE TABLE IF NOT EXISTS lib_copies (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    book_id VARCHAR(64) NOT NULL REFERENCES lib_books(id) ON DELETE CASCADE,
+    accession_no VARCHAR(30) NOT NULL,
+    rfid_tag VARCHAR(64),
+    status VARCHAR(12) NOT NULL DEFAULT 'AVAILABLE'
+      CHECK (status IN ('AVAILABLE', 'ON_LOAN', 'ON_HOLD', 'MISSING', 'LOST', 'DAMAGED', 'WITHDRAWN')),
+    condition_note VARCHAR(300) NOT NULL DEFAULT '',
+    price NUMERIC(10,2) CHECK (price >= 0),
+    source VARCHAR(10) NOT NULL DEFAULT 'PURCHASE' CHECK (source IN ('PURCHASE', 'DONATION', 'GRANT', 'OTHER')),
+    acquired_on DATE,
+    last_seen_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_copies_unique_accession ON lib_copies (institution_id, accession_no);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_copies_unique_rfid ON lib_copies (institution_id, rfid_tag) WHERE rfid_tag IS NOT NULL;
+CREATE INDEX IF NOT EXISTS lib_copies_by_book ON lib_copies (book_id, status);
+
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS copy_id VARCHAR(64) REFERENCES lib_copies(id) DEFERRABLE INITIALLY DEFERRED;
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS outcome VARCHAR(10) CHECK (outcome IN ('RETURNED', 'LOST'));
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS late_fine NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (late_fine >= 0);
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS extra_charge NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (extra_charge >= 0);
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS charge_note VARCHAR(300) NOT NULL DEFAULT '';
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS channel VARCHAR(10) NOT NULL DEFAULT 'DESK' CHECK (channel IN ('DESK', 'SCAN', 'SELF'));
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS invoice_id VARCHAR(64);
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS reminded VARCHAR(10) NOT NULL DEFAULT '';
+UPDATE lib_loans SET outcome = 'RETURNED', late_fine = fine_amount WHERE returned_on IS NOT NULL AND outcome IS NULL;
+CREATE INDEX IF NOT EXISTS lib_loans_by_copy ON lib_loans (copy_id);
+CREATE INDEX IF NOT EXISTS lib_loans_by_issue ON lib_loans (institution_id, issued_on);
+
+-- A fine can also be sent to the student's fee account (Finance), which then collects it.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'lib_loans_fine_status_check' AND pg_get_constraintdef(oid) LIKE '%INVOICED%') THEN
+    ALTER TABLE lib_loans DROP CONSTRAINT IF EXISTS lib_loans_fine_status_check;
+    ALTER TABLE lib_loans ADD CONSTRAINT lib_loans_fine_status_check CHECK (fine_status IN ('NONE', 'DUE', 'PAID', 'WAIVED', 'INVOICED'));
+  END IF;
+END $$;
+
+-- Books recorded before copies existed get their copies, numbered per institution, once.
+WITH need AS (
+  SELECT b.id, b.institution_id, b.created_at, g AS k FROM lib_books b CROSS JOIN LATERAL generate_series(1, b.total_copies) g
+  WHERE b.total_copies > 0 AND NOT EXISTS (SELECT 1 FROM lib_copies c WHERE c.book_id = b.id)
+), numbered AS (
+  SELECT n.*, ROW_NUMBER() OVER (PARTITION BY n.institution_id ORDER BY n.created_at, n.id, n.k)
+    + COALESCE((SELECT s.next_accession FROM lib_settings s WHERE s.institution_id = n.institution_id), 1) - 1 AS seq
+  FROM need n
+)
+INSERT INTO lib_copies (id, institution_id, book_id, accession_no)
+SELECT md5(n.id || '-' || n.k), n.institution_id, n.id, 'ACC-' || LPAD(n.seq::text, 6, '0') FROM numbered n
+ON CONFLICT DO NOTHING;
+INSERT INTO lib_settings (institution_id, next_accession)
+SELECT institution_id, COUNT(*) + 1 FROM lib_copies GROUP BY institution_id
+ON CONFLICT (institution_id) DO UPDATE SET next_accession = GREATEST(lib_settings.next_accession, EXCLUDED.next_accession);
+-- Open loans from before copies existed are tied to a copy of their book.
+DO $$
+DECLARE loan RECORD; pick VARCHAR(64);
+BEGIN
+  FOR loan IN SELECT id, book_id FROM lib_loans WHERE copy_id IS NULL AND returned_on IS NULL LOOP
+    SELECT id INTO pick FROM lib_copies WHERE book_id = loan.book_id AND status = 'AVAILABLE' ORDER BY accession_no LIMIT 1;
+    IF pick IS NOT NULL THEN
+      UPDATE lib_copies SET status = 'ON_LOAN' WHERE id = pick;
+      UPDATE lib_loans SET copy_id = pick WHERE id = loan.id;
+    END IF;
+  END LOOP;
+END $$;
+
+-- A reservation. WAITING in a queue per title; READY once a copy is set aside until ready_until.
+CREATE TABLE IF NOT EXISTS lib_holds (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    book_id VARCHAR(64) NOT NULL REFERENCES lib_books(id) ON DELETE CASCADE,
+    borrower_type VARCHAR(10) NOT NULL CHECK (borrower_type IN ('STUDENT', 'TEACHER')),
+    borrower_id VARCHAR(64) NOT NULL,
+    borrower_no VARCHAR(40) NOT NULL,
+    borrower_name VARCHAR(150) NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'READY', 'FULFILLED', 'CANCELLED', 'EXPIRED')),
+    copy_id VARCHAR(64) REFERENCES lib_copies(id) ON DELETE SET NULL,
+    ready_until DATE,
+    notified BOOLEAN NOT NULL DEFAULT FALSE,
+    placed_by VARCHAR(255) NOT NULL DEFAULT '',
+    placed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    closed_at TIMESTAMP WITH TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_holds_one_open ON lib_holds (book_id, borrower_type, borrower_id) WHERE status IN ('WAITING', 'READY');
+CREATE INDEX IF NOT EXISTS lib_holds_queue ON lib_holds (book_id, status, placed_at);
+
+-- Uploaded files of e-books and repository items. Kept apart so lists never read the bytes.
+-- A file is attached to an item after upload; unattached ones are cleared after a day.
+CREATE TABLE IF NOT EXISTS lib_files (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    file_name VARCHAR(200) NOT NULL,
+    mime_type VARCHAR(120) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    content BYTEA NOT NULL,
+    uploaded_by VARCHAR(255) NOT NULL DEFAULT '',
+    attached BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- E-books (collection EBOOK) and the institutional repository (collection REPOSITORY): theses,
+-- papers, question papers and the like. Anyone may submit; the library publishes.
+CREATE TABLE IF NOT EXISTS lib_digital_items (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    collection VARCHAR(12) NOT NULL CHECK (collection IN ('EBOOK', 'REPOSITORY')),
+    item_type VARCHAR(20) NOT NULL,
+    title VARCHAR(300) NOT NULL,
+    authors VARCHAR(500) NOT NULL DEFAULT '',
+    supervisor VARCHAR(200) NOT NULL DEFAULT '',
+    publisher VARCHAR(200) NOT NULL DEFAULT '',
+    published_year INTEGER CHECK (published_year BETWEEN 1400 AND 2200),
+    isbn VARCHAR(20) NOT NULL DEFAULT '',
+    doi VARCHAR(200) NOT NULL DEFAULT '',
+    language VARCHAR(40) NOT NULL DEFAULT '',
+    subject VARCHAR(150) NOT NULL DEFAULT '',
+    department VARCHAR(150) NOT NULL DEFAULT '',
+    keywords VARCHAR(500) NOT NULL DEFAULT '',
+    abstract TEXT NOT NULL DEFAULT '',
+    licence VARCHAR(60) NOT NULL DEFAULT '',
+    audience VARCHAR(10) NOT NULL DEFAULT 'MEMBERS' CHECK (audience IN ('PUBLIC', 'MEMBERS', 'STAFF')),
+    allow_download BOOLEAN NOT NULL DEFAULT TRUE,
+    lending VARCHAR(10) NOT NULL DEFAULT 'OPEN' CHECK (lending IN ('OPEN', 'LIMITED')),
+    copies_licensed INTEGER CHECK (copies_licensed BETWEEN 1 AND 10000),
+    embargo_until DATE,
+    status VARCHAR(10) NOT NULL DEFAULT 'SUBMITTED' CHECK (status IN ('SUBMITTED', 'PUBLISHED', 'REJECTED', 'WITHDRAWN')),
+    review_note VARCHAR(500) NOT NULL DEFAULT '',
+    submitter_type VARCHAR(10) NOT NULL DEFAULT 'STAFF' CHECK (submitter_type IN ('STAFF', 'STUDENT')),
+    submitter_ref VARCHAR(255) NOT NULL DEFAULT '',
+    submitter_name VARCHAR(150) NOT NULL DEFAULT '',
+    reviewed_by VARCHAR(255) NOT NULL DEFAULT '',
+    reviewed_at TIMESTAMP WITH TIME ZONE,
+    published_at TIMESTAMP WITH TIME ZONE,
+    file_id VARCHAR(64) REFERENCES lib_files(id) DEFERRABLE INITIALLY DEFERRED,
+    file_name VARCHAR(200) NOT NULL DEFAULT '',
+    mime_type VARCHAR(120) NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    search tsvector GENERATED ALWAYS AS (
+      setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
+      setweight(to_tsvector('simple', coalesce(authors, '') || ' ' || coalesce(keywords, '') || ' ' || coalesce(subject, '')), 'B') ||
+      setweight(to_tsvector('simple', coalesce(abstract, '')), 'C')) STORED,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lib_digital_by_tenant ON lib_digital_items (institution_id, collection, status);
+CREATE INDEX IF NOT EXISTS lib_digital_search ON lib_digital_items USING GIN (search);
+
+-- A licensed e-book lent to one reader for a while (controlled digital lending).
+CREATE TABLE IF NOT EXISTS lib_digital_loans (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    item_id VARCHAR(64) NOT NULL REFERENCES lib_digital_items(id) ON DELETE CASCADE,
+    reader_key VARCHAR(80) NOT NULL,
+    reader_name VARCHAR(150) NOT NULL DEFAULT '',
+    borrowed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    returned_at TIMESTAMP WITH TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_digital_loans_one_open ON lib_digital_loans (item_id, reader_key) WHERE returned_at IS NULL;
+
+-- Each opening and download, for the usage report. reader_key is "user:<id>", "student:<id>" or "public".
+CREATE TABLE IF NOT EXISTS lib_digital_events (
+    id BIGSERIAL PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    item_id VARCHAR(64) NOT NULL REFERENCES lib_digital_items(id) ON DELETE CASCADE,
+    reader_key VARCHAR(80) NOT NULL,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('VIEW', 'DOWNLOAD')),
+    at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lib_digital_events_by_item ON lib_digital_events (institution_id, at);
+
+-- Every scan at the desk, the gate, a self-checkout or a stock check.
+CREATE TABLE IF NOT EXISTS lib_scan_events (
+    id BIGSERIAL PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    code VARCHAR(80) NOT NULL,
+    source VARCHAR(10) NOT NULL DEFAULT 'MANUAL' CHECK (source IN ('QR', 'RFID', 'BARCODE', 'MANUAL')),
+    action VARCHAR(12) NOT NULL CHECK (action IN ('ISSUE', 'RETURN', 'LOOKUP', 'GATE', 'STOCK', 'SELF_ISSUE')),
+    result VARCHAR(10) NOT NULL CHECK (result IN ('OK', 'ALERT', 'UNKNOWN', 'REFUSED')),
+    copy_id VARCHAR(64),
+    message VARCHAR(300) NOT NULL DEFAULT '',
+    by_user VARCHAR(255) NOT NULL DEFAULT '',
+    at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lib_scan_events_recent ON lib_scan_events (institution_id, at DESC);
+
+-- A stock check: copies are scanned on the shelves; on closing, what was not seen can be marked missing.
+CREATE TABLE IF NOT EXISTS lib_stock_checks (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(150) NOT NULL,
+    shelf VARCHAR(50) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    started_by VARCHAR(255) NOT NULL DEFAULT '',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    closed_by VARCHAR(255) NOT NULL DEFAULT '',
+    closed_at TIMESTAMP WITH TIME ZONE,
+    result JSONB
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_stock_checks_one_open ON lib_stock_checks (institution_id) WHERE status = 'OPEN';
+CREATE TABLE IF NOT EXISTS lib_stock_scans (
+    check_id VARCHAR(64) NOT NULL REFERENCES lib_stock_checks(id) ON DELETE CASCADE,
+    copy_id VARCHAR(64) NOT NULL REFERENCES lib_copies(id) ON DELETE CASCADE,
+    scanned_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (check_id, copy_id)
+);
+
+-- ======================================================================
+-- Library, part 3: the platform-wide library. Public e-books of every
+-- institution can be found and read by anyone; printed catalogues can be
+-- shared. Readers save titles to their shelf, rate and review them, and
+-- each title shows who is reading it now and how often it has been read.
+-- ======================================================================
+
+-- Whether the institution lists its printed books in the platform-wide catalogue (titles and
+-- availability only; never who has borrowed them).
+ALTER TABLE lib_settings ADD COLUMN IF NOT EXISTS share_catalogue BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- A title saved to a reader's shelf. Exactly one of book_id (a printed title) or digital_id (an
+-- e-book or repository item) is set. A reader may be from another institution than the item's.
+-- reader_key is "user:<id>" or "student:<id>", the same as in lib_digital_events.
+CREATE TABLE IF NOT EXISTS lib_saves (
+    id VARCHAR(64) PRIMARY KEY,
+    book_id VARCHAR(64) REFERENCES lib_books(id) ON DELETE CASCADE,
+    digital_id VARCHAR(64) REFERENCES lib_digital_items(id) ON DELETE CASCADE,
+    owner_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reader_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reader_key VARCHAR(80) NOT NULL,
+    reader_role VARCHAR(10) NOT NULL CHECK (reader_role IN ('STUDENT', 'STAFF')),
+    reader_name VARCHAR(150) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (num_nonnulls(book_id, digital_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_saves_one_book ON lib_saves (book_id, reader_key) WHERE book_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_saves_one_digital ON lib_saves (digital_id, reader_key) WHERE digital_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS lib_saves_by_reader ON lib_saves (reader_key, created_at DESC);
+
+-- A rating (1 to 5 stars) with an optional written review; one per reader per title. The owning
+-- library may hide a review (with a reason); hidden reviews do not count towards the rating.
+-- verified: the reviewer had opened the e-book or borrowed the printed book.
+CREATE TABLE IF NOT EXISTS lib_reviews (
+    id VARCHAR(64) PRIMARY KEY,
+    book_id VARCHAR(64) REFERENCES lib_books(id) ON DELETE CASCADE,
+    digital_id VARCHAR(64) REFERENCES lib_digital_items(id) ON DELETE CASCADE,
+    owner_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reader_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reader_key VARCHAR(80) NOT NULL,
+    reader_role VARCHAR(10) NOT NULL CHECK (reader_role IN ('STUDENT', 'STAFF')),
+    reader_name VARCHAR(150) NOT NULL DEFAULT '',
+    rating SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    body TEXT NOT NULL DEFAULT '',
+    verified BOOLEAN NOT NULL DEFAULT FALSE,
+    status VARCHAR(10) NOT NULL DEFAULT 'VISIBLE' CHECK (status IN ('VISIBLE', 'HIDDEN')),
+    hidden_reason VARCHAR(300) NOT NULL DEFAULT '',
+    hidden_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (num_nonnulls(book_id, digital_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_reviews_one_book ON lib_reviews (book_id, reader_key) WHERE book_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_reviews_one_digital ON lib_reviews (digital_id, reader_key) WHERE digital_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS lib_reviews_moderation ON lib_reviews (owner_institution_id, created_at DESC);
+
+-- Who has an e-book open right now. The reader's page checks in every 30 seconds; a session not
+-- seen for 90 seconds no longer counts. Old rows are cleared by the library jobs.
+CREATE TABLE IF NOT EXISTS lib_reading_sessions (
+    digital_id VARCHAR(64) NOT NULL REFERENCES lib_digital_items(id) ON DELETE CASCADE,
+    session VARCHAR(64) NOT NULL,
+    reader_key VARCHAR(80) NOT NULL DEFAULT 'public',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    last_seen TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (digital_id, session)
+);
+CREATE INDEX IF NOT EXISTS lib_reading_sessions_seen ON lib_reading_sessions (digital_id, last_seen);
+
+-- Distinct readers of an item are counted from the events.
+CREATE INDEX IF NOT EXISTS lib_digital_events_by_reader ON lib_digital_events (item_id, reader_key);
+
+-- ======================================================================
+-- Library, part 4: what kind of book a title is, exactly where it is kept
+-- (room, shelf, locker), and up to five pictures of it (cover, contents
+-- pages...). Shown to signed-in readers only.
+-- ======================================================================
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS book_type VARCHAR(20) NOT NULL DEFAULT 'OTHER';
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS room VARCHAR(80) NOT NULL DEFAULT '';
+ALTER TABLE lib_books ADD COLUMN IF NOT EXISTS locker VARCHAR(50) NOT NULL DEFAULT '';
+
+-- Pictures of a printed title, at most five (checked with the title row locked). One may be the cover.
+CREATE TABLE IF NOT EXISTS lib_book_images (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    book_id VARCHAR(64) NOT NULL REFERENCES lib_books(id) ON DELETE CASCADE,
+    kind VARCHAR(12) NOT NULL DEFAULT 'OTHER' CHECK (kind IN ('COVER', 'BACK_COVER', 'TITLE_PAGE', 'CONTENTS', 'SAMPLE_PAGE', 'OTHER')),
+    caption VARCHAR(150) NOT NULL DEFAULT '',
+    position SMALLINT NOT NULL DEFAULT 0,
+    mime_type VARCHAR(40) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    content BYTEA NOT NULL,
+    uploaded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS lib_book_images_by_book ON lib_book_images (book_id, position);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_book_images_one_cover ON lib_book_images (book_id) WHERE kind = 'COVER';
+-- Shelf and locker numbers are codes, so "l-12 " and "L-12" are one locker (one locker holds many titles).
+UPDATE lib_books SET shelf = UPPER(REGEXP_REPLACE(TRIM(shelf), '\s+', ' ', 'g')), locker = UPPER(REGEXP_REPLACE(TRIM(locker), '\s+', ' ', 'g'))
+WHERE shelf <> UPPER(REGEXP_REPLACE(TRIM(shelf), '\s+', ' ', 'g')) OR locker <> UPPER(REGEXP_REPLACE(TRIM(locker), '\s+', ' ', 'g'));
+CREATE INDEX IF NOT EXISTS lib_books_by_place ON lib_books (institution_id, room, shelf, locker);
+
+-- ======================================================================
+-- Library, part 5: tickets. When a reserved book is allocated to a reader
+-- (set aside for them), the reservation gets a unique ticket number. The
+-- reader shows it at the desk within the collection days (default 2) to
+-- take the book; the loan keeps the same ticket, and the book is returned
+-- with it. A loan made without a reservation gets its own ticket.
+-- ======================================================================
+ALTER TABLE lib_settings ALTER COLUMN hold_days SET DEFAULT 2;
+ALTER TABLE lib_holds ADD COLUMN IF NOT EXISTS ticket_no VARCHAR(16);
+ALTER TABLE lib_holds ADD COLUMN IF NOT EXISTS allocated_at TIMESTAMP WITH TIME ZONE;
+-- Whether the reader was told their uncollected allocation was cancelled.
+ALTER TABLE lib_holds ADD COLUMN IF NOT EXISTS expiry_notified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS ticket_no VARCHAR(16);
+UPDATE lib_loans SET ticket_no = 'TK-' || UPPER(SUBSTR(MD5(id || random()::text), 1, 8)) WHERE ticket_no IS NULL;
+UPDATE lib_holds SET ticket_no = 'TK-' || UPPER(SUBSTR(MD5(id || random()::text), 1, 8)), allocated_at = COALESCE(allocated_at, placed_at)
+WHERE ticket_no IS NULL AND status = 'READY';
+-- Holds that lapsed before tickets existed were never announced and need no notice now.
+UPDATE lib_holds SET expiry_notified = TRUE WHERE status = 'EXPIRED' AND ticket_no IS NULL AND NOT expiry_notified;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_holds_ticket ON lib_holds (institution_id, ticket_no) WHERE ticket_no IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_loans_ticket ON lib_loans (institution_id, ticket_no) WHERE ticket_no IS NOT NULL;
+
+-- ======================================================================
+-- Library, part 6: a "last day to collect" reminder, return receipts, and
+-- paying library fines online with bKash (the institution's bKash account,
+-- the same one hostel rent uses).
+-- ======================================================================
+ALTER TABLE lib_holds ADD COLUMN IF NOT EXISTS last_day_notified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS fine_paid_at TIMESTAMP WITH TIME ZONE;
+-- The bKash transaction (or other reference) a fine was paid with.
+ALTER TABLE lib_loans ADD COLUMN IF NOT EXISTS fine_payment_ref VARCHAR(100) NOT NULL DEFAULT '';
+
+-- One online payment of one or more of a reader's fines. The fines are marked paid only when bKash
+-- confirms the money moved; the amount and the loans are checked again at that moment.
+CREATE TABLE IF NOT EXISTS lib_fine_payments (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    borrower_type VARCHAR(10) NOT NULL CHECK (borrower_type IN ('STUDENT', 'TEACHER')),
+    borrower_id VARCHAR(64) NOT NULL,
+    borrower_no VARCHAR(40) NOT NULL,
+    borrower_name VARCHAR(150) NOT NULL,
+    loan_ids TEXT[] NOT NULL,
+    amount NUMERIC(10,2) NOT NULL CHECK (amount > 0),
+    provider VARCHAR(20) NOT NULL DEFAULT 'bKash',
+    environment VARCHAR(10) NOT NULL,
+    callback_hash CHAR(64) NOT NULL UNIQUE,
+    merchant_invoice_number VARCHAR(64) NOT NULL UNIQUE,
+    status VARCHAR(10) NOT NULL DEFAULT 'Created'
+        CHECK (status IN ('Created', 'Initiated', 'Completed', 'Failed', 'Cancelled', 'Expired', 'Review')),
+    gateway_payment_id VARCHAR(100),
+    trx_id VARCHAR(100),
+    checkout_url TEXT NOT NULL DEFAULT '',
+    receipt_no VARCHAR(30),
+    status_code VARCHAR(20) NOT NULL DEFAULT '',
+    status_message VARCHAR(500) NOT NULL DEFAULT '',
+    review_reason VARCHAR(500) NOT NULL DEFAULT '',
+    next_check_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS lib_fine_payments_gateway_id ON lib_fine_payments (provider, gateway_payment_id) WHERE gateway_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_fine_payments_trx ON lib_fine_payments (provider, trx_id) WHERE trx_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS lib_fine_payments_receipt ON lib_fine_payments (institution_id, receipt_no) WHERE receipt_no IS NOT NULL;
+CREATE INDEX IF NOT EXISTS lib_fine_payments_open ON lib_fine_payments (status, next_check_at);
+CREATE INDEX IF NOT EXISTS lib_fine_payments_list ON lib_fine_payments (institution_id, created_at DESC);
+
+-- ======================================================================
+-- Module 15, Research Management: research papers. People the institution
+-- gives research.create post their own papers; people with research.read
+-- read everyone's. An author may make a paper public: anyone with its link
+-- reads it without signing in. People with research.manage_papers hide or
+-- delete any paper; research.manage_access blocks people from the module,
+-- from posting or from reading.
+-- ======================================================================
+
+-- Uploaded paper files, kept apart so lists never read the bytes. Unattached ones are cleared after a day.
+CREATE TABLE IF NOT EXISTS research_files (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    file_name VARCHAR(200) NOT NULL,
+    mime_type VARCHAR(120) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    content BYTEA NOT NULL,
+    uploaded_by VARCHAR(64) NOT NULL,
+    attached BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS research_papers (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    author_user_id VARCHAR(64) NOT NULL,
+    author_name VARCHAR(150) NOT NULL,
+    author_kind VARCHAR(10) NOT NULL CHECK (author_kind IN ('STUDENT', 'TEACHER', 'STAFF')),
+    title VARCHAR(300) NOT NULL,
+    co_authors VARCHAR(500) NOT NULL DEFAULT '',
+    abstract TEXT NOT NULL DEFAULT '',
+    keywords VARCHAR(500) NOT NULL DEFAULT '',
+    field VARCHAR(150) NOT NULL DEFAULT '',
+    paper_type VARCHAR(20) NOT NULL DEFAULT 'RESEARCH_PAPER',
+    venue VARCHAR(250) NOT NULL DEFAULT '',
+    published_year INTEGER CHECK (published_year BETWEEN 1900 AND 2200),
+    doi VARCHAR(200) NOT NULL DEFAULT '',
+    language VARCHAR(40) NOT NULL DEFAULT '',
+    -- DRAFT: only the author sees it. POSTED: readers of the institution see it.
+    status VARCHAR(10) NOT NULL DEFAULT 'POSTED' CHECK (status IN ('DRAFT', 'POSTED')),
+    -- PUBLIC: anyone with the link reads it, without signing in (only while POSTED and not blocked).
+    visibility VARCHAR(10) NOT NULL DEFAULT 'INTERNAL' CHECK (visibility IN ('INTERNAL', 'PUBLIC')),
+    public_token VARCHAR(40) UNIQUE,
+    allow_download BOOLEAN NOT NULL DEFAULT TRUE,
+    blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    block_reason VARCHAR(500) NOT NULL DEFAULT '',
+    blocked_by VARCHAR(255) NOT NULL DEFAULT '',
+    blocked_at TIMESTAMP WITH TIME ZONE,
+    file_id VARCHAR(64) REFERENCES research_files(id) DEFERRABLE INITIALLY DEFERRED,
+    file_name VARCHAR(200) NOT NULL DEFAULT '',
+    mime_type VARCHAR(120) NOT NULL DEFAULT '',
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    views INTEGER NOT NULL DEFAULT 0,
+    public_views INTEGER NOT NULL DEFAULT 0,
+    downloads INTEGER NOT NULL DEFAULT 0,
+    search tsvector GENERATED ALWAYS AS (
+      setweight(to_tsvector('simple', coalesce(title, '')), 'A') ||
+      setweight(to_tsvector('simple', coalesce(author_name, '') || ' ' || coalesce(co_authors, '') || ' ' || coalesce(keywords, '') || ' ' || coalesce(field, '')), 'B') ||
+      setweight(to_tsvector('simple', coalesce(abstract, '')), 'C')) STORED,
+    posted_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS research_papers_by_tenant ON research_papers (institution_id, status, posted_at DESC);
+CREATE INDEX IF NOT EXISTS research_papers_by_author ON research_papers (institution_id, author_user_id);
+CREATE INDEX IF NOT EXISTS research_papers_search ON research_papers USING GIN (search);
+
+-- An author's public page: every paper of theirs that is public, at one link they can share.
+CREATE TABLE IF NOT EXISTS research_authors (
+    user_id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    public_token VARCHAR(40) NOT NULL UNIQUE,
+    page_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    bio VARCHAR(1000) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- A person kept out of the module (ALL), out of posting (POST) or out of reading others' papers (READ).
+CREATE TABLE IF NOT EXISTS research_blocks (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    scope VARCHAR(5) NOT NULL CHECK (scope IN ('ALL', 'POST', 'READ')),
+    reason VARCHAR(500) NOT NULL,
+    blocked_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, scope)
+);
+CREATE INDEX IF NOT EXISTS research_blocks_by_tenant ON research_blocks (institution_id);
+
+-- ======================================================================
+-- Research, part 2: likes, star ratings and comments on papers. Anyone who
+-- may read a paper may react to it: a private paper's own institution, a
+-- public paper's readers in every institution on the platform. The paper's
+-- institution moderates its comments.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS research_likes (
+    paper_id VARCHAR(64) NOT NULL REFERENCES research_papers(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (paper_id, user_id)
+);
+
+-- One rating (1 to 5 stars) per reader per paper; rating again replaces it.
+CREATE TABLE IF NOT EXISTS research_ratings (
+    paper_id VARCHAR(64) NOT NULL REFERENCES research_papers(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    rating SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (paper_id, user_id)
+);
+
+-- Comments, with one level of replies (parent_id). A hidden comment stays visible to its writer
+-- (with the reason) and to the paper's institution's moderators only.
+CREATE TABLE IF NOT EXISTS research_comments (
+    id VARCHAR(64) PRIMARY KEY,
+    paper_id VARCHAR(64) NOT NULL REFERENCES research_papers(id) ON DELETE CASCADE,
+    parent_id VARCHAR(64) REFERENCES research_comments(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL,
+    user_kind VARCHAR(10) NOT NULL CHECK (user_kind IN ('STUDENT', 'TEACHER', 'STAFF')),
+    user_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
+    status VARCHAR(10) NOT NULL DEFAULT 'VISIBLE' CHECK (status IN ('VISIBLE', 'HIDDEN')),
+    hidden_reason VARCHAR(500) NOT NULL DEFAULT '',
+    hidden_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    edited_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS research_comments_by_paper ON research_comments (paper_id, created_at);
+-- The platform-wide list reads public papers of every institution.
+CREATE INDEX IF NOT EXISTS research_papers_public ON research_papers (posted_at DESC) WHERE status = 'POSTED' AND visibility = 'PUBLIC' AND NOT blocked;
+
+-- ======================================================================
+-- Research, part 3: calls for collaborators. A student or teacher who may
+-- post says what they are researching and who they need; readers answer in
+-- the comments, say they are interested, or write to them by email or
+-- WhatsApp (the contacts the poster chose to show, to signed-in readers
+-- only). INTERNAL calls stay in the poster's institution; PUBLIC calls reach
+-- readers of every institution on the platform.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS research_calls (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL,
+    user_kind VARCHAR(10) NOT NULL CHECK (user_kind IN ('STUDENT', 'TEACHER', 'STAFF')),
+    topic VARCHAR(300) NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    field VARCHAR(150) NOT NULL DEFAULT '',
+    keywords VARCHAR(500) NOT NULL DEFAULT '',
+    -- Who they need: skills, roles, the kind of help.
+    looking_for VARCHAR(1000) NOT NULL DEFAULT '',
+    -- How many people they want (NULL: not said).
+    spots SMALLINT CHECK (spots BETWEEN 1 AND 50),
+    closes_on DATE,
+    visibility VARCHAR(10) NOT NULL DEFAULT 'INTERNAL' CHECK (visibility IN ('INTERNAL', 'PUBLIC')),
+    contact_email VARCHAR(200) NOT NULL DEFAULT '',
+    -- Digits with the country code, e.g. 8801712345678.
+    contact_whatsapp VARCHAR(20) NOT NULL DEFAULT '',
+    -- OPEN: taking people. CLOSED: the poster closed it (team found, or no longer needed).
+    status VARCHAR(10) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    closed_at TIMESTAMP WITH TIME ZONE,
+    blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    block_reason VARCHAR(500) NOT NULL DEFAULT '',
+    blocked_by VARCHAR(255) NOT NULL DEFAULT '',
+    blocked_at TIMESTAMP WITH TIME ZONE,
+    views INTEGER NOT NULL DEFAULT 0,
+    search tsvector GENERATED ALWAYS AS (
+      setweight(to_tsvector('simple', coalesce(topic, '')), 'A') ||
+      setweight(to_tsvector('simple', coalesce(user_name, '') || ' ' || coalesce(keywords, '') || ' ' || coalesce(field, '') || ' ' || coalesce(looking_for, '')), 'B') ||
+      setweight(to_tsvector('simple', coalesce(details, '')), 'C')) STORED,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS research_calls_by_tenant ON research_calls (institution_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS research_calls_by_user ON research_calls (user_id);
+CREATE INDEX IF NOT EXISTS research_calls_public ON research_calls (created_at DESC) WHERE visibility = 'PUBLIC' AND NOT blocked;
+CREATE INDEX IF NOT EXISTS research_calls_search ON research_calls USING GIN (search);
+
+-- "I want to join": one per reader per call, with a short note. The poster accepts or declines.
+CREATE TABLE IF NOT EXISTS research_call_interests (
+    call_id VARCHAR(64) NOT NULL REFERENCES research_calls(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL,
+    user_kind VARCHAR(10) NOT NULL CHECK (user_kind IN ('STUDENT', 'TEACHER', 'STAFF')),
+    user_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (call_id, user_id)
+);
+
+-- Comments on calls, with one level of replies, moderated like paper comments.
+CREATE TABLE IF NOT EXISTS research_call_comments (
+    id VARCHAR(64) PRIMARY KEY,
+    call_id VARCHAR(64) NOT NULL REFERENCES research_calls(id) ON DELETE CASCADE,
+    parent_id VARCHAR(64) REFERENCES research_call_comments(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL,
+    user_name VARCHAR(150) NOT NULL,
+    user_kind VARCHAR(10) NOT NULL CHECK (user_kind IN ('STUDENT', 'TEACHER', 'STAFF')),
+    user_institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    body TEXT NOT NULL CHECK (length(body) BETWEEN 1 AND 2000),
+    status VARCHAR(10) NOT NULL DEFAULT 'VISIBLE' CHECK (status IN ('VISIBLE', 'HIDDEN')),
+    hidden_reason VARCHAR(500) NOT NULL DEFAULT '',
+    hidden_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    edited_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS research_call_comments_by_call ON research_call_comments (call_id, created_at);
+
+-- The system is CERIMS (Centralized Education Resource and Information Management System); rows
+-- still holding the old default name take the new one.
+UPDATE system_settings SET system_name = 'CERIMS' WHERE system_name = 'NextGen Institutional ERP System';
+
+-- ======================================================================
+-- Class routine and the academic calendar. A section's weekly routine is a set of slots: on a
+-- weekday, from a time to a time, a class (a course taught by its teacher) or another activity
+-- (assembly, tiffin break). The calendar holds holidays, exam days and events, and the weekly
+-- off days, so attendance can say which days had classes, which were holidays, and which were
+-- the student's leave.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS acad_routine_slots (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    section_id VARCHAR(64) NOT NULL REFERENCES acad_sections(id) ON DELETE CASCADE,
+    -- NULL: not a class (label says what it is).
+    class_id VARCHAR(64) REFERENCES acad_classes(id) ON DELETE CASCADE,
+    -- 0 Sunday to 6 Saturday.
+    weekday SMALLINT NOT NULL CHECK (weekday BETWEEN 0 AND 6),
+    starts_at TIME NOT NULL,
+    ends_at TIME NOT NULL,
+    label VARCHAR(100) NOT NULL DEFAULT '',
+    room VARCHAR(50) NOT NULL DEFAULT '',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (ends_at > starts_at),
+    CHECK (class_id IS NOT NULL OR label <> '')
+);
+CREATE INDEX IF NOT EXISTS acad_routine_by_section ON acad_routine_slots (section_id, weekday, starts_at);
+CREATE INDEX IF NOT EXISTS acad_routine_by_class ON acad_routine_slots (class_id);
+
+CREATE TABLE IF NOT EXISTS acad_calendar_days (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    starts_on DATE NOT NULL,
+    ends_on DATE NOT NULL,
+    -- HOLIDAY: no classes. EXAM and EVENT: classes may not run as usual; shown on the calendar.
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('HOLIDAY', 'EXAM', 'EVENT')),
+    title VARCHAR(200) NOT NULL,
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK (ends_on >= starts_on)
+);
+CREATE INDEX IF NOT EXISTS acad_calendar_by_tenant ON acad_calendar_days (institution_id, starts_on);
+
+-- The weekly off days (0 Sunday to 6 Saturday). Friday by default.
+CREATE TABLE IF NOT EXISTS acad_calendar_settings (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    weekly_off SMALLINT[] NOT NULL DEFAULT '{5}',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- ---- Realtime notifications and guardian–teacher chat (guardian module, phase 2) ----
+
+-- A notice for one signed-in user (a guardian, a teacher...). Pushed over the WebSocket when they
+-- are online and kept here for when they are not. ref_key stops the same event being sent twice.
+CREATE TABLE IF NOT EXISTS erp_user_notifications (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    user_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    kind VARCHAR(40) NOT NULL,
+    title VARCHAR(300) NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    student_no VARCHAR(100),
+    link VARCHAR(300),
+    data JSONB NOT NULL DEFAULT '{}',
+    ref_key VARCHAR(300) NOT NULL,
+    read_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, ref_key)
+);
+CREATE INDEX IF NOT EXISTS erp_user_notifications_mine ON erp_user_notifications (user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS erp_user_notifications_unread ON erp_user_notifications (user_id) WHERE read_at IS NULL;
+
+-- One conversation between a guardian and a teacher about one child.
+CREATE TABLE IF NOT EXISTS chat_threads (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL,
+    student_no VARCHAR(100) NOT NULL,
+    guardian_user_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    teacher_id VARCHAR(64) NOT NULL REFERENCES acad_teachers(id) ON DELETE CASCADE,
+    started_by VARCHAR(20) NOT NULL CHECK (started_by IN ('GUARDIAN', 'TEACHER')),
+    guardian_read_at TIMESTAMP WITH TIME ZONE,
+    teacher_read_at TIMESTAMP WITH TIME ZONE,
+    last_message_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS chat_threads_pair ON chat_threads (institution_id, LOWER(student_no), guardian_user_id, teacher_id);
+CREATE INDEX IF NOT EXISTS chat_threads_teacher ON chat_threads (teacher_id, last_message_at DESC);
+CREATE INDEX IF NOT EXISTS chat_threads_guardian ON chat_threads (guardian_user_id, last_message_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id VARCHAR(64) PRIMARY KEY,
+    thread_id VARCHAR(64) NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+    sender_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    sender_role VARCHAR(20) NOT NULL CHECK (sender_role IN ('GUARDIAN', 'TEACHER')),
+    sender_name VARCHAR(255) NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS chat_messages_thread ON chat_messages (thread_id, created_at);
+
+-- Absence emails to guardians: an in-app notice can also be emailed. PENDING waits until email_due_at
+-- (a short grace period, so a corrected register sends nothing), SENDING is a lease a worker holds,
+-- then SENT, FAILED or SKIPPED (no email address, turned off, or email not set up).
+ALTER TABLE erp_user_notifications ADD COLUMN IF NOT EXISTS email_status VARCHAR(12)
+    CHECK (email_status IN ('PENDING', 'SENDING', 'SENT', 'FAILED', 'SKIPPED'));
+ALTER TABLE erp_user_notifications ADD COLUMN IF NOT EXISTS email_due_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE erp_user_notifications ADD COLUMN IF NOT EXISTS email_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE erp_user_notifications ADD COLUMN IF NOT EXISTS emailed_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE erp_user_notifications ADD COLUMN IF NOT EXISTS email_error VARCHAR(500);
+CREATE INDEX IF NOT EXISTS erp_user_notifications_email_due ON erp_user_notifications (email_due_at) WHERE email_status IN ('PENDING', 'SENDING');
+
+-- What a user wants by email. No row means the defaults.
+CREATE TABLE IF NOT EXISTS erp_notification_prefs (
+    user_id VARCHAR(64) PRIMARY KEY REFERENCES erp_users(id) ON DELETE CASCADE,
+    absence_email BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- ---- Guardian module, phase 3: tuition and fees paid online with bKash ----
+-- One checkout for one invoice (the whole balance or part of it). When bKash confirms, a normal
+-- BKASH receipt is written to fin_payments (payment_id) and the invoice balance falls as usual.
+CREATE TABLE IF NOT EXISTS fin_online_payments (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    invoice_id VARCHAR(64) NOT NULL REFERENCES fin_invoices(id) ON DELETE CASCADE,
+    student_no VARCHAR(40) NOT NULL,
+    student_name VARCHAR(150) NOT NULL,
+    payer_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    payer_role VARCHAR(20) NOT NULL DEFAULT '',
+    payer_name VARCHAR(255) NOT NULL DEFAULT '',
+    amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+    provider VARCHAR(20) NOT NULL DEFAULT 'bKash',
+    environment VARCHAR(10) NOT NULL,
+    callback_hash CHAR(64) NOT NULL UNIQUE,
+    merchant_invoice_number VARCHAR(64) NOT NULL UNIQUE,
+    status VARCHAR(10) NOT NULL DEFAULT 'Created'
+        CHECK (status IN ('Created', 'Initiated', 'Completed', 'Failed', 'Cancelled', 'Expired', 'Review')),
+    gateway_payment_id VARCHAR(100),
+    trx_id VARCHAR(100),
+    checkout_url TEXT NOT NULL DEFAULT '',
+    payment_id VARCHAR(64) REFERENCES fin_payments(id),
+    receipt_number VARCHAR(40),
+    status_code VARCHAR(20) NOT NULL DEFAULT '',
+    status_message VARCHAR(500) NOT NULL DEFAULT '',
+    review_reason VARCHAR(500) NOT NULL DEFAULT '',
+    next_check_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS fin_online_payments_gateway_id ON fin_online_payments (provider, gateway_payment_id) WHERE gateway_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS fin_online_payments_trx ON fin_online_payments (provider, trx_id) WHERE trx_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS fin_online_payments_open ON fin_online_payments (status, next_check_at);
+CREATE INDEX IF NOT EXISTS fin_online_payments_invoice ON fin_online_payments (invoice_id, created_at DESC);
+
+-- Complaints from guardians and students, tracked to a resolution (module "objection").
+-- Each complaint keeps a timeline: replies, internal notes, status, assignment and priority changes.
+CREATE TABLE IF NOT EXISTS cmp_complaints (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reference_no VARCHAR(40) NOT NULL,
+    student_no VARCHAR(40) NOT NULL,
+    student_name VARCHAR(150) NOT NULL DEFAULT '',
+    raised_by_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    raised_by_role VARCHAR(20) NOT NULL,
+    raised_by_name VARCHAR(255) NOT NULL DEFAULT '',
+    category VARCHAR(30) NOT NULL,
+    subject VARCHAR(200) NOT NULL,
+    description TEXT NOT NULL,
+    priority VARCHAR(10) NOT NULL DEFAULT 'NORMAL' CHECK (priority IN ('LOW', 'NORMAL', 'HIGH', 'URGENT')),
+    status VARCHAR(20) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED')),
+    assigned_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    assigned_name VARCHAR(255) NOT NULL DEFAULT '',
+    resolution TEXT NOT NULL DEFAULT '',
+    rating SMALLINT CHECK (rating BETWEEN 1 AND 5),
+    first_response_at TIMESTAMP WITH TIME ZONE,
+    resolved_at TIMESTAMP WITH TIME ZONE,
+    closed_at TIMESTAMP WITH TIME ZONE,
+    last_activity_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, reference_no)
+);
+CREATE INDEX IF NOT EXISTS idx_cmp_complaints_inst_status ON cmp_complaints(institution_id, status, last_activity_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cmp_complaints_raiser ON cmp_complaints(raised_by_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS cmp_complaint_events (
+    id VARCHAR(64) PRIMARY KEY,
+    complaint_id VARCHAR(64) NOT NULL REFERENCES cmp_complaints(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('CREATED', 'REPLY', 'NOTE', 'STATUS', 'ASSIGN', 'PRIORITY', 'RATING')),
+    author_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    author_side VARCHAR(10) NOT NULL CHECK (author_side IN ('RAISER', 'STAFF')),
+    author_name VARCHAR(255) NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    from_value VARCHAR(255),
+    to_value VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_cmp_events_complaint ON cmp_complaint_events(complaint_id, created_at);
+
+CREATE SEQUENCE IF NOT EXISTS cmp_complaint_seq;
+
+-- Guardian management: what each link between a guardian and a student allows, messages from the
+-- school to guardians, and parent-teacher meetings with replies.
+ALTER TABLE erp_guardian_links ADD COLUMN IF NOT EXISTS is_primary BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE erp_guardian_links ADD COLUMN IF NOT EXISTS emergency_contact BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE erp_guardian_links ADD COLUMN IF NOT EXISTS can_pickup BOOLEAN NOT NULL DEFAULT TRUE;
+
+CREATE TABLE IF NOT EXISTS guardian_messages (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    subject VARCHAR(200) NOT NULL,
+    body TEXT NOT NULL,
+    audience JSONB NOT NULL DEFAULT '{}'::jsonb,
+    audience_label VARCHAR(300) NOT NULL DEFAULT '',
+    by_email BOOLEAN NOT NULL DEFAULT FALSE,
+    in_app_count INT NOT NULL DEFAULT 0,
+    email_count INT NOT NULL DEFAULT 0,
+    emailed INT NOT NULL DEFAULT 0,
+    email_failed INT NOT NULL DEFAULT 0,
+    email_done_at TIMESTAMP WITH TIME ZONE,
+    sent_by_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    sent_by_name VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_messages_inst ON guardian_messages(institution_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS guardian_meetings (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    agenda TEXT NOT NULL DEFAULT '',
+    starts_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    ends_at TIMESTAMP WITH TIME ZONE,
+    venue VARCHAR(300) NOT NULL DEFAULT '',
+    audience JSONB NOT NULL DEFAULT '{}'::jsonb,
+    audience_label VARCHAR(300) NOT NULL DEFAULT '',
+    created_by_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    created_by_name VARCHAR(255) NOT NULL DEFAULT '',
+    cancelled_at TIMESTAMP WITH TIME ZONE,
+    cancel_reason VARCHAR(500) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_meetings_inst ON guardian_meetings(institution_id, starts_at DESC);
+
+-- Who was invited (fixed when the meeting is made) and what they answered.
+CREATE TABLE IF NOT EXISTS guardian_meeting_invites (
+    meeting_id VARCHAR(64) NOT NULL REFERENCES guardian_meetings(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    students TEXT NOT NULL DEFAULT '',
+    response VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (response IN ('PENDING', 'YES', 'NO', 'MAYBE')),
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    responded_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (meeting_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_meeting_invites_user ON guardian_meeting_invites(user_id);
+
+-- Complaints grow into the grievance cell's cases: challenges against a result, an attendance mark or
+-- a payment, appeals against a decision, and cases the voice assistant raised from a call.
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS kind VARCHAR(12) NOT NULL DEFAULT 'COMPLAINT';
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS source VARCHAR(10) NOT NULL DEFAULT 'PORTAL';
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS details JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS parent_id VARCHAR(64) REFERENCES cmp_complaints(id) ON DELETE SET NULL;
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS due_on DATE;
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS outcome VARCHAR(10);
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS resolved_by_user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL;
+ALTER TABLE cmp_complaints ADD COLUMN IF NOT EXISTS call_session_id VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE cmp_complaints DROP CONSTRAINT IF EXISTS cmp_complaints_kind_check;
+ALTER TABLE cmp_complaints ADD CONSTRAINT cmp_complaints_kind_check CHECK (kind IN ('COMPLAINT', 'RESULT', 'ATTENDANCE', 'PAYMENT', 'APPEAL'));
+ALTER TABLE cmp_complaints DROP CONSTRAINT IF EXISTS cmp_complaints_source_check;
+ALTER TABLE cmp_complaints ADD CONSTRAINT cmp_complaints_source_check CHECK (source IN ('PORTAL', 'VOICE_AI'));
+ALTER TABLE cmp_complaints DROP CONSTRAINT IF EXISTS cmp_complaints_outcome_check;
+ALTER TABLE cmp_complaints ADD CONSTRAINT cmp_complaints_outcome_check CHECK (outcome IS NULL OR outcome IN ('ACCEPTED', 'PARTLY', 'REJECTED'));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cmp_one_appeal ON cmp_complaints(parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_cmp_complaints_kind ON cmp_complaints(institution_id, kind, status);
+ALTER TABLE cmp_complaint_events DROP CONSTRAINT IF EXISTS cmp_complaint_events_kind_check;
+ALTER TABLE cmp_complaint_events ADD CONSTRAINT cmp_complaint_events_kind_check
+    CHECK (kind IN ('CREATED', 'REPLY', 'NOTE', 'STATUS', 'ASSIGN', 'PRIORITY', 'RATING', 'DUE', 'APPEALED', 'CORRECTED'));
+ALTER TABLE cmp_complaint_events DROP CONSTRAINT IF EXISTS cmp_complaint_events_author_side_check;
+ALTER TABLE cmp_complaint_events ADD CONSTRAINT cmp_complaint_events_author_side_check CHECK (author_side IN ('RAISER', 'STAFF', 'SYSTEM'));
+
+-- Call-back requests (module "voice-ai"): a caller asked the phone assistant for a person it cannot
+-- connect them with. The office rings them back and records each try, so nobody is forgotten.
+CREATE SEQUENCE IF NOT EXISTS voice_callback_seq;
+CREATE TABLE IF NOT EXISTS voice_callbacks (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reference_no VARCHAR(40) NOT NULL,
+    caller_name VARCHAR(150) NOT NULL DEFAULT '',
+    caller_phone VARCHAR(30) NOT NULL,
+    requested_person VARCHAR(100) NOT NULL,
+    reason VARCHAR(1000) NOT NULL DEFAULT '',
+    call_session_id VARCHAR(100) NOT NULL DEFAULT '',
+    status VARCHAR(10) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'DONE', 'CANCELLED')),
+    closed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, reference_no)
+);
+CREATE INDEX IF NOT EXISTS idx_voice_callbacks_inst ON voice_callbacks(institution_id, status, created_at);
+-- The same caller asking for the same person again is the same request until it is dealt with.
+CREATE UNIQUE INDEX IF NOT EXISTS voice_callbacks_one_pending ON voice_callbacks(institution_id, caller_phone, LOWER(requested_person)) WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS voice_callback_events (
+    id VARCHAR(64) PRIMARY KEY,
+    callback_id VARCHAR(64) NOT NULL REFERENCES voice_callbacks(id) ON DELETE CASCADE,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('REQUESTED', 'REPEATED', 'NO_ANSWER', 'DONE', 'CANCELLED', 'REOPENED')),
+    user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    user_name VARCHAR(255) NOT NULL DEFAULT '',
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    call_session_id VARCHAR(100) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_voice_callback_events ON voice_callback_events(callback_id, created_at);
+
+-- System monitoring (module "monitoring"). Written by the server about itself; readings, request
+-- counts and old errors are cleared after a while (see monitoring.sampler.ts).
+CREATE TABLE IF NOT EXISTS mon_samples (
+    at TIMESTAMP WITH TIME ZONE NOT NULL,
+    instance VARCHAR(100) NOT NULL,
+    cpu_percent NUMERIC(5,2),
+    mem_used BIGINT NOT NULL,
+    mem_total BIGINT NOT NULL,
+    disk_used BIGINT,
+    disk_total BIGINT,
+    process_mem BIGINT NOT NULL,
+    loop_lag_ms INTEGER NOT NULL DEFAULT 0,
+    db_ms INTEGER,
+    db_connections INTEGER,
+    live_sockets INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (at, instance)
+);
+
+-- Requests counted by the hour. The route is the pattern ("/complaints/:id"), never the real
+-- address, so no id or search word is kept. '' means nobody was signed in. ms_n is how many
+-- requests finished within n milliseconds but not within the step before it.
+CREATE TABLE IF NOT EXISTS mon_api_stats (
+    hour TIMESTAMP WITH TIME ZONE NOT NULL,
+    institution_id VARCHAR(64) NOT NULL DEFAULT '',
+    method VARCHAR(10) NOT NULL,
+    route VARCHAR(200) NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    client_errors INTEGER NOT NULL DEFAULT 0,
+    server_errors INTEGER NOT NULL DEFAULT 0,
+    total_ms BIGINT NOT NULL DEFAULT 0,
+    max_ms INTEGER NOT NULL DEFAULT 0,
+    ms_50 INTEGER NOT NULL DEFAULT 0,
+    ms_100 INTEGER NOT NULL DEFAULT 0,
+    ms_250 INTEGER NOT NULL DEFAULT 0,
+    ms_500 INTEGER NOT NULL DEFAULT 0,
+    ms_1000 INTEGER NOT NULL DEFAULT 0,
+    ms_2500 INTEGER NOT NULL DEFAULT 0,
+    ms_5000 INTEGER NOT NULL DEFAULT 0,
+    ms_10000 INTEGER NOT NULL DEFAULT 0,
+    ms_more INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, institution_id, method, route)
+);
+CREATE INDEX IF NOT EXISTS idx_mon_api_stats_inst ON mon_api_stats(institution_id, hour);
+
+-- The same failure is one row however often it happens. institution_id is empty for background jobs
+-- and for requests nobody was signed in for.
+CREATE TABLE IF NOT EXISTS mon_errors (
+    id VARCHAR(64) PRIMARY KEY,
+    fingerprint VARCHAR(64) NOT NULL UNIQUE,
+    institution_id VARCHAR(64) REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    source VARCHAR(5) NOT NULL CHECK (source IN ('API', 'JOB')),
+    place VARCHAR(220) NOT NULL,
+    message VARCHAR(600) NOT NULL,
+    stack TEXT NOT NULL DEFAULT '',
+    http_status INTEGER,
+    reference VARCHAR(80) NOT NULL DEFAULT '',
+    times INTEGER NOT NULL DEFAULT 1,
+    first_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'RESOLVED')),
+    came_back INTEGER NOT NULL DEFAULT 0,
+    resolved_at TIMESTAMP WITH TIME ZONE,
+    resolved_by VARCHAR(255) NOT NULL DEFAULT '',
+    note VARCHAR(500) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_mon_errors_list ON mon_errors(status, last_at DESC);
+CREATE INDEX IF NOT EXISTS idx_mon_errors_inst ON mon_errors(institution_id, status, last_at DESC);
+
+CREATE TABLE IF NOT EXISTS mon_jobs (
+    name VARCHAR(60) PRIMARY KEY,
+    label VARCHAR(120) NOT NULL,
+    about VARCHAR(300) NOT NULL DEFAULT '',
+    every_seconds INTEGER NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    registered_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    running_since TIMESTAMP WITH TIME ZONE,
+    last_started_at TIMESTAMP WITH TIME ZONE,
+    last_finished_at TIMESTAMP WITH TIME ZONE,
+    last_ok_at TIMESTAMP WITH TIME ZONE,
+    last_ms INTEGER,
+    last_ok BOOLEAN,
+    last_error VARCHAR(600) NOT NULL DEFAULT '',
+    last_error_at TIMESTAMP WITH TIME ZONE,
+    failures_in_row INTEGER NOT NULL DEFAULT 0,
+    runs BIGINT NOT NULL DEFAULT 0,
+    failures BIGINT NOT NULL DEFAULT 0
+);
+
+-- A service that stopped answering, a job that keeps failing, or a disk that is almost full: from
+-- when, until when. One open row for each.
+CREATE TABLE IF NOT EXISTS mon_incidents (
+    id VARCHAR(64) PRIMARY KEY,
+    subject VARCHAR(80) NOT NULL,
+    label VARCHAR(150) NOT NULL,
+    detail VARCHAR(600) NOT NULL DEFAULT '',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    ended_at TIMESTAMP WITH TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS mon_incidents_one_open ON mon_incidents(subject) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_mon_incidents_started ON mon_incidents(started_at DESC);
+
+-- ---- Module 29: Dynamic Workflow Engine ------------------------------------------------------
+-- The flow of an application (app_flows) also holds: a condition and a time limit for each step
+-- (inside steps), what happens when the decision is late (options), and whether an action that
+-- could be done at once, such as a fee waiver, must be asked for and approved first (gate).
+ALTER TABLE app_flows ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE app_flows ADD COLUMN IF NOT EXISTS gate JSONB NOT NULL DEFAULT '{}';
+
+-- facts are the values conditions look at (days, amount, answers). payload is what an approval
+-- carries out, for example the admission form; it is emptied once the application is closed.
+ALTER TABLE app_applications ADD COLUMN IF NOT EXISTS type_label VARCHAR(150) NOT NULL DEFAULT '';
+ALTER TABLE app_applications ADD COLUMN IF NOT EXISTS facts JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE app_applications ADD COLUMN IF NOT EXISTS payload JSONB;
+ALTER TABLE app_applications ADD COLUMN IF NOT EXISTS student_no VARCHAR(64);
+
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS due_hours INTEGER CHECK (due_hours > 0);
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS due_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS on_overdue VARCHAR(10) NOT NULL DEFAULT 'REMIND' CHECK (on_overdue IN ('REMIND', 'TELL', 'ESCALATE', 'SKIP'));
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS overdue_target_type VARCHAR(10);
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS overdue_target VARCHAR(150);
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS overdue_target_name VARCHAR(150) NOT NULL DEFAULT '';
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS overdue_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS next_reminder_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE app_steps ADD COLUMN IF NOT EXISTS reminders INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS app_steps_due ON app_steps (due_at) WHERE status = 'PENDING' AND due_at IS NOT NULL;
+
+-- Automation rules read each event once. What happened before rules existed is not acted on.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'app_events' AND column_name = 'rules_at') THEN
+        ALTER TABLE app_events ADD COLUMN rules_at TIMESTAMP WITH TIME ZONE;
+        UPDATE app_events SET rules_at = NOW();
+    END IF;
+END $$;
+CREATE INDEX IF NOT EXISTS app_events_rules ON app_events (created_at) WHERE rules_at IS NULL;
+
+-- A kind of request an institution designs itself: its questions, who may send it and who decides.
+-- Its steps are in app_flows under the application type 'WF:<id>'.
+CREATE TABLE IF NOT EXISTS wf_definitions (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    icon VARCHAR(16) NOT NULL DEFAULT '📄',
+    description VARCHAR(500) NOT NULL DEFAULT '',
+    category VARCHAR(12) NOT NULL DEFAULT 'GENERAL' CHECK (category IN ('GENERAL', 'ADMISSION', 'LEAVE', 'PAYMENT', 'CERTIFICATE')),
+    status VARCHAR(8) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'ACTIVE', 'PAUSED')),
+    starters JSONB NOT NULL DEFAULT '[]',
+    fields JSONB NOT NULL DEFAULT '[]',
+    document JSONB,
+    decision JSONB NOT NULL DEFAULT '{}',
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wf_definitions_name ON wf_definitions (institution_id, LOWER(name));
+
+-- One request made through such a workflow. The questions and answers as they were are on its application.
+CREATE TABLE IF NOT EXISTS wf_requests (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    workflow_id VARCHAR(64) NOT NULL REFERENCES wf_definitions(id),
+    application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE CASCADE,
+    parent_application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE SET NULL,
+    student_no VARCHAR(64),
+    answers JSONB NOT NULL DEFAULT '{}',
+    document_name VARCHAR(200) NOT NULL DEFAULT '',
+    document_type VARCHAR(100) NOT NULL DEFAULT '',
+    document BYTEA,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS wf_requests_workflow ON wf_requests (workflow_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS wf_requests_student ON wf_requests (institution_id, LOWER(student_no), created_at DESC);
+
+-- "When this happens, do that", for requests and for overdue fees.
+CREATE TABLE IF NOT EXISTS wf_rules (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL,
+    trigger VARCHAR(20) NOT NULL CHECK (trigger IN ('SUBMITTED', 'STEP_DONE', 'DECLINED', 'OVERDUE', 'APPROVED', 'REJECTED', 'CANCELLED', 'COMPLETED', 'INVOICE_OVERDUE')),
+    application_type VARCHAR(40),
+    condition JSONB,
+    days_late INTEGER,
+    actions JSONB NOT NULL DEFAULT '[]',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    active_since TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS wf_rules_tenant ON wf_rules (institution_id, trigger) WHERE is_active;
+
+-- Each time a rule ran, once for each thing it ran on.
+CREATE TABLE IF NOT EXISTS wf_rule_runs (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    rule_id VARCHAR(64) NOT NULL REFERENCES wf_rules(id) ON DELETE CASCADE,
+    subject_key VARCHAR(150) NOT NULL,
+    application_id VARCHAR(64) REFERENCES app_applications(id) ON DELETE CASCADE,
+    subject VARCHAR(200) NOT NULL DEFAULT '',
+    status VARCHAR(8) NOT NULL CHECK (status IN ('RUNNING', 'DONE', 'FAILED')),
+    detail VARCHAR(1000) NOT NULL DEFAULT '',
+    ran_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (rule_id, subject_key)
+);
+CREATE INDEX IF NOT EXISTS wf_rule_runs_recent ON wf_rule_runs (institution_id, ran_at DESC);
+-- One thing can ring several people's bells; dealing with it clears them all.
+CREATE INDEX IF NOT EXISTS erp_user_notifications_ref ON erp_user_notifications (ref_key) WHERE read_at IS NULL;
+
+-- ---- Database backups ------------------------------------------------------------------------
+-- Each copy of the whole database that was made or tried. The files are outside the database.
+CREATE TABLE IF NOT EXISTS sys_backups (
+    id VARCHAR(64) PRIMARY KEY,
+    kind VARCHAR(8) NOT NULL CHECK (kind IN ('DAILY', 'MANUAL')),
+    status VARCHAR(8) NOT NULL CHECK (status IN ('RUNNING', 'DONE', 'FAILED', 'STOPPED')),
+    instance VARCHAR(100) NOT NULL,
+    asked_by VARCHAR(255) NOT NULL DEFAULT '',
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    folder VARCHAR(1000) NOT NULL,
+    file_name VARCHAR(100) NOT NULL,
+    bytes BIGINT,
+    sha256 VARCHAR(64) NOT NULL DEFAULT '',
+    database_bytes BIGINT,
+    error VARCHAR(1000) NOT NULL DEFAULT '',
+    copied_at TIMESTAMP WITH TIME ZONE,
+    copy_error VARCHAR(500) NOT NULL DEFAULT '',
+    deleted_at TIMESTAMP WITH TIME ZONE
+);
+-- One at a time, however many servers there are.
+CREATE UNIQUE INDEX IF NOT EXISTS sys_backups_one_running ON sys_backups (status) WHERE status = 'RUNNING';
+CREATE INDEX IF NOT EXISTS sys_backups_recent ON sys_backups (started_at DESC);
+
+-- ---- Module 27: Security Center --------------------------------------------------------------
+-- Two-step sign-in: the app's secret (encrypted), the last half minute whose code was used, and
+-- hashes of the recovery codes left. A secret waits in two_step_waiting until a first code proves it.
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS two_step_on_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS two_step_secret TEXT NOT NULL DEFAULT '';
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS two_step_waiting TEXT NOT NULL DEFAULT '';
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS two_step_last BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS two_step_codes TEXT[] NOT NULL DEFAULT '{}';
+-- Sessions from before this moment are over.
+ALTER TABLE erp_users ADD COLUMN IF NOT EXISTS signed_out_at TIMESTAMP WITH TIME ZONE;
+-- The sign-in history of an institution.
+CREATE INDEX IF NOT EXISTS erp_audit_sign_ins ON erp_audit_log (institution_id, created_at DESC) WHERE entity_type = 'Session';
+
+-- "Forgot password?" links. Only a hash is kept, so this table opens no account. email is where the
+-- link went: after the address changes, an older link no longer works.
+CREATE TABLE IF NOT EXISTS erp_password_links (
+    token_hash VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    used_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS erp_password_links_user ON erp_password_links (user_id, created_at);
+
+-- ---- Module 06: exam timetable, seat plan, retakes and improvements ---------------------------
+ALTER TABLE acad_assessments ADD COLUMN IF NOT EXISTS starts_at TIME;
+ALTER TABLE acad_assessments ADD COLUMN IF NOT EXISTS ends_at TIME;
+-- Students see the timetable and their seats only after these are set.
+ALTER TABLE acad_exams ADD COLUMN IF NOT EXISTS schedule_published_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE acad_exams ADD COLUMN IF NOT EXISTS seats_published_at TIMESTAMP WITH TIME ZONE;
+
+CREATE TABLE IF NOT EXISTS exam_rooms (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(60) NOT NULL,
+    building VARCHAR(100) NOT NULL DEFAULT '',
+    row_count SMALLINT NOT NULL CHECK (row_count BETWEEN 1 AND 40),
+    column_count SMALLINT NOT NULL CHECK (column_count BETWEEN 1 AND 30),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS exam_rooms_unique_name ON exam_rooms (institution_id, LOWER(name));
+
+-- A sitting is one exam, day and starting time. Several papers sit together.
+CREATE TABLE IF NOT EXISTS exam_seats (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    exam_id VARCHAR(64) NOT NULL REFERENCES acad_exams(id) ON DELETE CASCADE,
+    exam_date DATE NOT NULL,
+    starts_at TIME NOT NULL,
+    assessment_id VARCHAR(64) NOT NULL REFERENCES acad_assessments(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    room_id VARCHAR(64) NOT NULL REFERENCES exam_rooms(id) ON DELETE CASCADE,
+    row_no SMALLINT NOT NULL,
+    column_no SMALLINT NOT NULL,
+    UNIQUE (exam_id, exam_date, starts_at, room_id, row_no, column_no),
+    UNIQUE (exam_id, exam_date, starts_at, student_id)
+);
+CREATE INDEX IF NOT EXISTS exam_seats_by_student ON exam_seats (student_id);
+CREATE INDEX IF NOT EXISTS exam_seats_by_room ON exam_seats (room_id, exam_date);
+
+CREATE TABLE IF NOT EXISTS exam_invigilators (
+    exam_id VARCHAR(64) NOT NULL REFERENCES acad_exams(id) ON DELETE CASCADE,
+    exam_date DATE NOT NULL,
+    starts_at TIME NOT NULL,
+    room_id VARCHAR(64) NOT NULL REFERENCES exam_rooms(id) ON DELETE CASCADE,
+    teacher_id VARCHAR(64) NOT NULL REFERENCES acad_teachers(id) ON DELETE CASCADE,
+    PRIMARY KEY (exam_id, exam_date, starts_at, teacher_id)
+);
+
+-- What an institution allows. No row: the defaults.
+CREATE TABLE IF NOT EXISTS exam_resit_rules (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    is_open BOOLEAN NOT NULL DEFAULT TRUE,
+    allow_improvement BOOLEAN NOT NULL DEFAULT TRUE,
+    -- The best grade point a retake can give. NULL: no limit.
+    retake_max_point NUMERIC(4,2),
+    -- Only results below this grade point may be improved. NULL: any below the top grade.
+    improve_below_point NUMERIC(4,2),
+    max_times SMALLINT NOT NULL DEFAULT 2 CHECK (max_times BETWEEN 1 AND 10),
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+-- A course sat again: RETAKE after failing, IMPROVEMENT after passing. percent is the new result out of 100.
+CREATE TABLE IF NOT EXISTS exam_resits (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    kind VARCHAR(12) NOT NULL CHECK (kind IN ('RETAKE', 'IMPROVEMENT')),
+    status VARCHAR(10) NOT NULL DEFAULT 'REQUESTED' CHECK (status IN ('REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED', 'DONE')),
+    reason VARCHAR(500) NOT NULL DEFAULT '',
+    old_percent NUMERIC(5,2) NOT NULL,
+    percent NUMERIC(5,2) CHECK (percent BETWEEN 0 AND 100),
+    was_absent BOOLEAN NOT NULL DEFAULT FALSE,
+    exam_date DATE,
+    starts_at TIME,
+    venue VARCHAR(100) NOT NULL DEFAULT '',
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    requested_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    result_by VARCHAR(255) NOT NULL DEFAULT '',
+    result_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS exam_resits_one_open ON exam_resits (student_id, class_id) WHERE status IN ('REQUESTED', 'APPROVED');
+CREATE INDEX IF NOT EXISTS exam_resits_by_class ON exam_resits (class_id) WHERE status = 'DONE';
+CREATE INDEX IF NOT EXISTS exam_resits_by_tenant ON exam_resits (institution_id, created_at DESC);
+
+-- ============================================================================================
+-- Module 21: certificates. A template holds the words; a certificate keeps its own copy of them, is
+-- signed by its signatories, sealed with the institution's key, and can be checked by anyone with its code.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS cert_signatories (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    designation VARCHAR(150) NOT NULL,
+    -- With an account the person signs here themself; without one, they sign the printed paper.
+    user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    signature BYTEA,
+    signature_type VARCHAR(20) NOT NULL DEFAULT '',
+    valid_until DATE,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cert_signatories_by_tenant ON cert_signatories (institution_id);
+
+CREATE TABLE IF NOT EXISTS cert_templates (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    title VARCHAR(150) NOT NULL,
+    body VARCHAR(3000) NOT NULL,
+    layout VARCHAR(10) NOT NULL DEFAULT 'LANDSCAPE' CHECK (layout IN ('LANDSCAPE', 'PORTRAIT')),
+    colour VARCHAR(10) NOT NULL DEFAULT 'BLUE' CHECK (colour IN ('BLUE', 'GREEN', 'MAROON', 'GOLD', 'BLACK')),
+    signatory_ids JSONB NOT NULL DEFAULT '[]',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cert_templates_unique_name ON cert_templates (institution_id, LOWER(name));
+
+-- Signing keys. A retired key still proves what was sealed with it.
+CREATE TABLE IF NOT EXISTS cert_keys (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    public_key TEXT NOT NULL,
+    private_key TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    retired_at TIMESTAMP WITH TIME ZONE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS cert_keys_one_active ON cert_keys (institution_id) WHERE retired_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS cert_certificates (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    template_id VARCHAR(64) REFERENCES cert_templates(id) ON DELETE SET NULL,
+    serial_year SMALLINT NOT NULL,
+    serial_no INTEGER NOT NULL,
+    code VARCHAR(12) NOT NULL UNIQUE,
+    student_id VARCHAR(64) REFERENCES acad_students(id) ON DELETE SET NULL,
+    holder_name VARCHAR(150) NOT NULL,
+    holder_no VARCHAR(64) NOT NULL DEFAULT '',
+    title VARCHAR(150) NOT NULL,
+    body VARCHAR(4000) NOT NULL,
+    layout VARCHAR(10) NOT NULL,
+    colour VARCHAR(10) NOT NULL,
+    issued_on DATE NOT NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING', 'ISSUED', 'REVOKED', 'CANCELLED')),
+    status_note VARCHAR(500) NOT NULL DEFAULT '',
+    key_id VARCHAR(64) REFERENCES cert_keys(id) ON DELETE SET NULL,
+    seal TEXT,
+    issued_at TIMESTAMP WITH TIME ZONE,
+    request_id VARCHAR(64) REFERENCES student_requests(id) ON DELETE SET NULL,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, serial_year, serial_no)
+);
+CREATE INDEX IF NOT EXISTS cert_certificates_by_tenant ON cert_certificates (institution_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS cert_certificates_by_student ON cert_certificates (student_id) WHERE student_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS cert_signatures (
+    certificate_id VARCHAR(64) NOT NULL REFERENCES cert_certificates(id) ON DELETE CASCADE,
+    position SMALLINT NOT NULL,
+    signatory_id VARCHAR(64) REFERENCES cert_signatories(id) ON DELETE SET NULL,
+    name VARCHAR(150) NOT NULL,
+    designation VARCHAR(150) NOT NULL,
+    on_paper BOOLEAN NOT NULL DEFAULT FALSE,
+    signed_at TIMESTAMP WITH TIME ZONE,
+    PRIMARY KEY (certificate_id, position)
+);
+CREATE INDEX IF NOT EXISTS cert_signatures_waiting ON cert_signatures (signatory_id) WHERE signed_at IS NULL AND NOT on_paper;
+
+-- Each time somebody checked a code. Who it was is not kept.
+CREATE TABLE IF NOT EXISTS cert_checks (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    certificate_id VARCHAR(64) NOT NULL REFERENCES cert_certificates(id) ON DELETE CASCADE,
+    via VARCHAR(5) NOT NULL CHECK (via IN ('QR', 'CODE')),
+    result VARCHAR(10) NOT NULL,
+    checked_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS cert_checks_by_certificate ON cert_checks (certificate_id, checked_at DESC);
+
+-- ============================================================================================
+-- Module 22: documents. A document belongs to a student, a teacher or a department, and keeps every
+-- version of its file.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS doc_documents (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    owner_kind VARCHAR(10) NOT NULL CHECK (owner_kind IN ('STUDENT', 'TEACHER', 'DEPARTMENT', 'OFFICE')),
+    student_id VARCHAR(64) REFERENCES acad_students(id) ON DELETE CASCADE,
+    teacher_id VARCHAR(64) REFERENCES acad_teachers(id) ON DELETE CASCADE,
+    department_id VARCHAR(64) REFERENCES acad_departments(id) ON DELETE CASCADE,
+    title VARCHAR(200) NOT NULL,
+    category VARCHAR(60) NOT NULL DEFAULT '',
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    -- The student or teacher it belongs to sees it too.
+    is_shared BOOLEAN NOT NULL DEFAULT FALSE,
+    expires_on DATE,
+    current_version INTEGER NOT NULL DEFAULT 1,
+    archived_at TIMESTAMP WITH TIME ZONE,
+    archived_by VARCHAR(255) NOT NULL DEFAULT '',
+    archive_reason VARCHAR(500) NOT NULL DEFAULT '',
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK ((owner_kind = 'STUDENT') = (student_id IS NOT NULL) AND (owner_kind = 'TEACHER') = (teacher_id IS NOT NULL) AND (owner_kind = 'DEPARTMENT') = (department_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS doc_documents_by_tenant ON doc_documents (institution_id, owner_kind, updated_at DESC);
+CREATE INDEX IF NOT EXISTS doc_documents_by_student ON doc_documents (student_id) WHERE student_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS doc_documents_by_teacher ON doc_documents (teacher_id) WHERE teacher_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS doc_versions (
+    document_id VARCHAR(64) NOT NULL REFERENCES doc_documents(id) ON DELETE CASCADE,
+    version_no INTEGER NOT NULL,
+    institution_id VARCHAR(64) NOT NULL,
+    file_name VARCHAR(200) NOT NULL,
+    mime_type VARCHAR(100) NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    sha256 CHAR(64) NOT NULL,
+    content BYTEA NOT NULL,
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    uploaded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (document_id, version_no)
+);
+
+-- ============================================================================================
+-- Module 11: scholarships. A sponsor gives money, a program offers it, and an award puts it in the
+-- books: as waivers on the student's invoices, or as payments to the student.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS sch_sponsors (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    kind VARCHAR(12) NOT NULL DEFAULT 'OTHER',
+    contact_name VARCHAR(150) NOT NULL DEFAULT '',
+    email VARCHAR(255),
+    phone VARCHAR(30),
+    note VARCHAR(1000) NOT NULL DEFAULT '',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS sch_sponsors_one_name ON sch_sponsors (institution_id, LOWER(name));
+
+CREATE TABLE IF NOT EXISTS sch_funds (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    sponsor_id VARCHAR(64) NOT NULL REFERENCES sch_sponsors(id) ON DELETE CASCADE,
+    amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+    received_on DATE NOT NULL,
+    method VARCHAR(10) NOT NULL,
+    reference VARCHAR(100) NOT NULL DEFAULT '',
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    recorded_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    cancelled_at TIMESTAMP WITH TIME ZONE,
+    cancel_reason VARCHAR(500) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sch_funds_by_sponsor ON sch_funds (sponsor_id);
+
+CREATE TABLE IF NOT EXISTS sch_programs (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    kind VARCHAR(12) NOT NULL,
+    sponsor_id VARCHAR(64) REFERENCES sch_sponsors(id) ON DELETE SET NULL,
+    description VARCHAR(2000) NOT NULL DEFAULT '',
+    award_type VARCHAR(8) NOT NULL CHECK (award_type IN ('PERCENT', 'AMOUNT', 'PAYMENT')),
+    award_value NUMERIC(12,2) NOT NULL CHECK (award_value > 0),
+    instalments INTEGER NOT NULL DEFAULT 1,
+    -- Fee categories a waiver looks at; none means every fee.
+    covers TEXT[] NOT NULL DEFAULT '{}',
+    seats INTEGER,
+    opens_on DATE NOT NULL,
+    closes_on DATE,
+    min_cgpa NUMERIC(4,2),
+    min_attendance INTEGER,
+    max_income NUMERIC(12,2),
+    study_ids TEXT[] NOT NULL DEFAULT '{}',
+    only_one BOOLEAN NOT NULL DEFAULT FALSE,
+    status VARCHAR(6) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'OPEN', 'CLOSED')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS sch_programs_by_tenant ON sch_programs (institution_id, status);
+ALTER TABLE student_requests ADD COLUMN IF NOT EXISTS scholarship_id VARCHAR(64) REFERENCES sch_programs(id) ON DELETE SET NULL;
+-- How the student stood against each rule on the day of applying.
+ALTER TABLE student_requests ADD COLUMN IF NOT EXISTS eligibility JSONB;
+
+CREATE TABLE IF NOT EXISTS sch_awards (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    program_id VARCHAR(64) REFERENCES sch_programs(id) ON DELETE SET NULL,
+    program_name VARCHAR(150) NOT NULL,
+    sponsor_id VARCHAR(64) REFERENCES sch_sponsors(id) ON DELETE SET NULL,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    request_id VARCHAR(64) REFERENCES student_requests(id) ON DELETE SET NULL,
+    award_type VARCHAR(8) NOT NULL CHECK (award_type IN ('PERCENT', 'AMOUNT', 'PAYMENT')),
+    award_value NUMERIC(12,2) NOT NULL,
+    covers TEXT[] NOT NULL DEFAULT '{}',
+    ends_on DATE,
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    -- ACTIVE: something is still to come. USED: all of it was given. ENDED: stopped by a person.
+    status VARCHAR(6) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'USED', 'ENDED')),
+    ended_at TIMESTAMP WITH TIME ZONE,
+    end_reason VARCHAR(500) NOT NULL DEFAULT '',
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS sch_awards_by_tenant ON sch_awards (institution_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS sch_awards_by_student ON sch_awards (student_id);
+CREATE INDEX IF NOT EXISTS sch_awards_by_program ON sch_awards (program_id);
+
+CREATE TABLE IF NOT EXISTS sch_waivers (
+    id VARCHAR(64) PRIMARY KEY,
+    award_id VARCHAR(64) NOT NULL REFERENCES sch_awards(id) ON DELETE CASCADE,
+    invoice_id VARCHAR(64) NOT NULL REFERENCES fin_invoices(id) ON DELETE CASCADE,
+    adjustment_id VARCHAR(64) NOT NULL REFERENCES fin_adjustments(id) ON DELETE CASCADE,
+    amount NUMERIC(12,2) NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (award_id, invoice_id)
+);
+CREATE INDEX IF NOT EXISTS sch_waivers_by_invoice ON sch_waivers (invoice_id);
+
+CREATE TABLE IF NOT EXISTS sch_payments (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    award_id VARCHAR(64) NOT NULL REFERENCES sch_awards(id) ON DELETE CASCADE,
+    amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+    due_on DATE NOT NULL,
+    status VARCHAR(9) NOT NULL DEFAULT 'DUE' CHECK (status IN ('DUE', 'PAID', 'CANCELLED')),
+    method VARCHAR(10) NOT NULL DEFAULT '',
+    reference VARCHAR(100) NOT NULL DEFAULT '',
+    paid_on DATE,
+    paid_by VARCHAR(255) NOT NULL DEFAULT '',
+    paid_at TIMESTAMP WITH TIME ZONE,
+    note VARCHAR(500) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS sch_payments_by_award ON sch_payments (award_id);
+CREATE INDEX IF NOT EXISTS sch_payments_due ON sch_payments (institution_id, status, due_on);
+
+-- ============================================================================================
+-- Module 14: voting. The roll says who may vote and who has; a secret paper has no name, account
+-- or time on it, so the two cannot be put together from these tables.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS vote_ballots (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL CHECK (kind IN ('STUDENT_ELECTION', 'TEACHER_ELECTION', 'REFERENDUM', 'SURVEY')),
+    title VARCHAR(200) NOT NULL,
+    description VARCHAR(4000) NOT NULL DEFAULT '',
+    audience JSONB NOT NULL,
+    opens_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    closes_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    is_secret BOOLEAN NOT NULL DEFAULT TRUE,
+    quorum INTEGER,
+    pass_percent INTEGER,
+    status VARCHAR(10) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'PUBLISHED', 'CANCELLED')),
+    status_note VARCHAR(600) NOT NULL DEFAULT '',
+    -- A fingerprint of all papers, set when the closed ballot is first counted.
+    seal CHAR(64),
+    results_at TIMESTAMP WITH TIME ZONE,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS vote_ballots_by_tenant ON vote_ballots (institution_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS vote_questions (
+    id VARCHAR(64) PRIMARY KEY,
+    ballot_id VARCHAR(64) NOT NULL REFERENCES vote_ballots(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    body VARCHAR(500) NOT NULL,
+    kind VARCHAR(6) NOT NULL CHECK (kind IN ('CHOICE', 'RATING', 'TEXT')),
+    max_choices INTEGER NOT NULL DEFAULT 1,
+    is_required BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS vote_questions_by_ballot ON vote_questions (ballot_id, position);
+
+CREATE TABLE IF NOT EXISTS vote_options (
+    id VARCHAR(64) PRIMARY KEY,
+    question_id VARCHAR(64) NOT NULL REFERENCES vote_questions(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    label VARCHAR(200) NOT NULL,
+    detail VARCHAR(2000) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS vote_options_by_question ON vote_options (question_id, position);
+
+CREATE TABLE IF NOT EXISTS vote_roll (
+    ballot_id VARCHAR(64) NOT NULL REFERENCES vote_ballots(id) ON DELETE CASCADE,
+    -- No reference: a deleted account must not change how many people voted.
+    user_id VARCHAR(64) NOT NULL,
+    has_voted BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (ballot_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS vote_roll_by_user ON vote_roll (user_id);
+
+CREATE TABLE IF NOT EXISTS vote_papers (
+    id UUID PRIMARY KEY,
+    ballot_id VARCHAR(64) NOT NULL REFERENCES vote_ballots(id) ON DELETE CASCADE,
+    receipt_hash CHAR(64) NOT NULL,
+    -- Only for a survey that asks with names, and says so.
+    user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS vote_papers_by_ballot ON vote_papers (ballot_id, receipt_hash);
+
+CREATE TABLE IF NOT EXISTS vote_answers (
+    id UUID PRIMARY KEY,
+    paper_id UUID NOT NULL REFERENCES vote_papers(id) ON DELETE CASCADE,
+    question_id VARCHAR(64) NOT NULL REFERENCES vote_questions(id) ON DELETE CASCADE,
+    option_id VARCHAR(64) REFERENCES vote_options(id) ON DELETE CASCADE,
+    rating INTEGER CHECK (rating BETWEEN 1 AND 5),
+    body VARCHAR(2000) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS vote_answers_by_paper ON vote_answers (paper_id);
+CREATE INDEX IF NOT EXISTS vote_answers_by_question ON vote_answers (question_id);
+
+-- ============================================================================================
+-- Module 18: transport. Buses, drivers, routes with stops, passes, and trips with the bus's places.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS trn_buses (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    reg_no VARCHAR(40) NOT NULL,
+    name VARCHAR(60) NOT NULL DEFAULT '',
+    kind VARCHAR(10) NOT NULL DEFAULT 'BUS',
+    model VARCHAR(80) NOT NULL DEFAULT '',
+    capacity INTEGER NOT NULL CHECK (capacity > 0),
+    status VARCHAR(8) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'WORKSHOP', 'RETIRED')),
+    insurance_until DATE,
+    fitness_until DATE,
+    tax_until DATE,
+    permit_until DATE,
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    -- The fingerprint of the key a GPS device sends; the key itself is never kept.
+    device_hash CHAR(64) UNIQUE,
+    device_name VARCHAR(80) NOT NULL DEFAULT '',
+    device_seen_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (institution_id, reg_no)
+);
+
+CREATE TABLE IF NOT EXISTS trn_drivers (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    job VARCHAR(6) NOT NULL DEFAULT 'DRIVER' CHECK (job IN ('DRIVER', 'HELPER')),
+    phone VARCHAR(30),
+    licence_no VARCHAR(40) NOT NULL DEFAULT '',
+    licence_until DATE,
+    user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS trn_drivers_by_tenant ON trn_drivers (institution_id);
+CREATE INDEX IF NOT EXISTS trn_drivers_by_user ON trn_drivers (user_id) WHERE user_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS trn_routes (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(100) NOT NULL,
+    note VARCHAR(500) NOT NULL DEFAULT '',
+    fare NUMERIC(10,2) NOT NULL DEFAULT 0 CHECK (fare >= 0),
+    -- 0 is Sunday.
+    days INTEGER[] NOT NULL DEFAULT '{0,1,2,3,4}',
+    bus_id VARCHAR(64) REFERENCES trn_buses(id) ON DELETE SET NULL,
+    driver_id VARCHAR(64) REFERENCES trn_drivers(id) ON DELETE SET NULL,
+    helper_id VARCHAR(64) REFERENCES trn_drivers(id) ON DELETE SET NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS trn_routes_by_tenant ON trn_routes (institution_id);
+
+-- In the order of the way to campus.
+CREATE TABLE IF NOT EXISTS trn_stops (
+    id VARCHAR(64) PRIMARY KEY,
+    route_id VARCHAR(64) NOT NULL REFERENCES trn_routes(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    to_campus_at TIME,
+    from_campus_at TIME,
+    fare NUMERIC(10,2),
+    lat NUMERIC(9,6),
+    lng NUMERIC(9,6)
+);
+CREATE INDEX IF NOT EXISTS trn_stops_by_route ON trn_stops (route_id, position);
+
+CREATE TABLE IF NOT EXISTS trn_passes (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    code VARCHAR(20) NOT NULL UNIQUE,
+    student_id VARCHAR(64) REFERENCES acad_students(id) ON DELETE CASCADE,
+    teacher_id VARCHAR(64) REFERENCES acad_teachers(id) ON DELETE CASCADE,
+    route_id VARCHAR(64) NOT NULL REFERENCES trn_routes(id) ON DELETE CASCADE,
+    stop_id VARCHAR(64) NOT NULL REFERENCES trn_stops(id) ON DELETE CASCADE,
+    valid_from DATE NOT NULL,
+    valid_to DATE NOT NULL,
+    status VARCHAR(9) NOT NULL CHECK (status IN ('ASKED', 'ACTIVE', 'REJECTED', 'CANCELLED')),
+    fee NUMERIC(10,2) NOT NULL DEFAULT 0,
+    invoice_id VARCHAR(64) REFERENCES fin_invoices(id) ON DELETE SET NULL,
+    note VARCHAR(300) NOT NULL DEFAULT '',
+    reason VARCHAR(300) NOT NULL DEFAULT '',
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK ((student_id IS NULL) <> (teacher_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS trn_passes_by_route ON trn_passes (route_id, status, valid_to);
+CREATE INDEX IF NOT EXISTS trn_passes_by_student ON trn_passes (student_id);
+
+CREATE TABLE IF NOT EXISTS trn_trips (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    route_id VARCHAR(64) NOT NULL REFERENCES trn_routes(id) ON DELETE CASCADE,
+    bus_id VARCHAR(64) REFERENCES trn_buses(id) ON DELETE SET NULL,
+    driver_id VARCHAR(64) REFERENCES trn_drivers(id) ON DELETE SET NULL,
+    direction VARCHAR(11) NOT NULL CHECK (direction IN ('TO_CAMPUS', 'FROM_CAMPUS')),
+    trip_on DATE NOT NULL,
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    started_by VARCHAR(255) NOT NULL DEFAULT '',
+    ended_at TIMESTAMP WITH TIME ZONE,
+    note VARCHAR(300) NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS trn_trips_by_tenant ON trn_trips (institution_id, trip_on DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS trn_trips_one_open ON trn_trips (bus_id) WHERE ended_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS trn_positions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    trip_id VARCHAR(64) NOT NULL REFERENCES trn_trips(id) ON DELETE CASCADE,
+    lat NUMERIC(9,6) NOT NULL,
+    lng NUMERIC(9,6) NOT NULL,
+    speed NUMERIC(5,1),
+    at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS trn_positions_by_trip ON trn_positions (trip_id, at DESC);
+
+CREATE TABLE IF NOT EXISTS trn_boardings (
+    trip_id VARCHAR(64) NOT NULL REFERENCES trn_trips(id) ON DELETE CASCADE,
+    pass_id VARCHAR(64) NOT NULL REFERENCES trn_passes(id) ON DELETE CASCADE,
+    at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (trip_id, pass_id)
+);
+
+-- ============================================================================================
+-- Module 16, the rest of HR: attendance of employees, reviews, promotions and recruitment.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS hr_work_settings (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    starts_at TIME NOT NULL DEFAULT '09:00',
+    ends_at TIME NOT NULL DEFAULT '17:00',
+    grace_minutes INTEGER NOT NULL DEFAULT 15,
+    self_sign_in BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Where people may sign in from; empty: anywhere.
+    office_ips VARCHAR(500) NOT NULL DEFAULT '',
+    -- Absent days are cut from the pay of the month.
+    deduct_absence BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE TABLE IF NOT EXISTS hr_attendance (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    person_type VARCHAR(10) NOT NULL CHECK (person_type IN ('TEACHER', 'STAFF')),
+    person_id VARCHAR(64) NOT NULL,
+    day DATE NOT NULL,
+    status VARCHAR(8) NOT NULL CHECK (status IN ('PRESENT', 'LATE', 'HALF_DAY', 'ABSENT')),
+    in_at TIME,
+    out_at TIME,
+    note VARCHAR(200) NOT NULL DEFAULT '',
+    source VARCHAR(6) NOT NULL DEFAULT 'OFFICE' CHECK (source IN ('OFFICE', 'SELF')),
+    marked_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (institution_id, person_type, person_id, day)
+);
+CREATE INDEX IF NOT EXISTS hr_attendance_by_day ON hr_attendance (institution_id, day);
+
+ALTER TABLE hr_payslips ADD COLUMN IF NOT EXISTS absent_days NUMERIC(4,1) NOT NULL DEFAULT 0;
+ALTER TABLE hr_payslips ADD COLUMN IF NOT EXISTS absence_deduction NUMERIC(12,2) NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS hr_review_cycles (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL,
+    from_on DATE NOT NULL,
+    to_on DATE NOT NULL,
+    due_on DATE NOT NULL,
+    -- [{id, name, weight}], the weights adding up to 100.
+    criteria JSONB NOT NULL,
+    status VARCHAR(6) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS hr_review_cycles_by_tenant ON hr_review_cycles (institution_id);
+
+CREATE TABLE IF NOT EXISTS hr_reviews (
+    id VARCHAR(64) PRIMARY KEY,
+    cycle_id VARCHAR(64) NOT NULL REFERENCES hr_review_cycles(id) ON DELETE CASCADE,
+    person_type VARCHAR(10) NOT NULL CHECK (person_type IN ('TEACHER', 'STAFF')),
+    person_id VARCHAR(64) NOT NULL,
+    reviewer_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE SET NULL,
+    self_scores JSONB,
+    self_text VARCHAR(4000) NOT NULL DEFAULT '',
+    self_at TIMESTAMP WITH TIME ZONE,
+    -- SELF: waits for the person. REVIEW: waits for the reviewer.
+    status VARCHAR(6) NOT NULL DEFAULT 'SELF' CHECK (status IN ('SELF', 'REVIEW', 'DONE')),
+    scores JSONB,
+    score NUMERIC(3,2),
+    strengths VARCHAR(3000) NOT NULL DEFAULT '',
+    improve VARCHAR(3000) NOT NULL DEFAULT '',
+    done_at TIMESTAMP WITH TIME ZONE,
+    seen_at TIMESTAMP WITH TIME ZONE,
+    answer VARCHAR(2000) NOT NULL DEFAULT '',
+    UNIQUE (cycle_id, person_type, person_id)
+);
+CREATE INDEX IF NOT EXISTS hr_reviews_by_reviewer ON hr_reviews (reviewer_id);
+
+CREATE TABLE IF NOT EXISTS hr_career_changes (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    person_type VARCHAR(10) NOT NULL CHECK (person_type IN ('TEACHER', 'STAFF')),
+    person_id VARCHAR(64) NOT NULL,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('PROMOTION', 'INCREMENT', 'TRANSFER', 'OTHER')),
+    from_designation VARCHAR(100) NOT NULL DEFAULT '',
+    to_designation VARCHAR(100) NOT NULL DEFAULT '',
+    from_department VARCHAR(100) NOT NULL DEFAULT '',
+    to_department VARCHAR(100) NOT NULL DEFAULT '',
+    to_department_id VARCHAR(64) REFERENCES acad_departments(id) ON DELETE SET NULL,
+    from_basic NUMERIC(12,2),
+    to_basic NUMERIC(12,2),
+    -- House rent and medical keep their share of the basic pay.
+    keep_share BOOLEAN NOT NULL DEFAULT TRUE,
+    effective_on DATE NOT NULL,
+    reason VARCHAR(1000) NOT NULL DEFAULT '',
+    status VARCHAR(9) NOT NULL DEFAULT 'PROPOSED' CHECK (status IN ('PROPOSED', 'APPROVED', 'REJECTED', 'CANCELLED', 'DONE')),
+    proposed_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_by VARCHAR(255) NOT NULL DEFAULT '',
+    decided_at TIMESTAMP WITH TIME ZONE,
+    decision_note VARCHAR(500) NOT NULL DEFAULT '',
+    applied_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS hr_career_by_person ON hr_career_changes (institution_id, person_type, person_id);
+
+CREATE TABLE IF NOT EXISTS hr_vacancies (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(150) NOT NULL,
+    person_type VARCHAR(10) NOT NULL DEFAULT 'STAFF' CHECK (person_type IN ('TEACHER', 'STAFF')),
+    department VARCHAR(100) NOT NULL DEFAULT '',
+    job_type VARCHAR(9) NOT NULL DEFAULT 'FULL_TIME',
+    places INTEGER NOT NULL DEFAULT 1,
+    description VARCHAR(6000) NOT NULL,
+    requirements VARCHAR(6000) NOT NULL DEFAULT '',
+    salary VARCHAR(120) NOT NULL DEFAULT '',
+    closes_on DATE NOT NULL,
+    status VARCHAR(6) NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'OPEN', 'CLOSED')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS hr_vacancies_by_tenant ON hr_vacancies (institution_id, status);
+
+CREATE TABLE IF NOT EXISTS hr_candidates (
+    id VARCHAR(64) PRIMARY KEY,
+    vacancy_id VARCHAR(64) NOT NULL REFERENCES hr_vacancies(id) ON DELETE CASCADE,
+    full_name VARCHAR(150) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    phone VARCHAR(30),
+    cover VARCHAR(4000) NOT NULL DEFAULT '',
+    cv_name VARCHAR(200),
+    cv_mime VARCHAR(120),
+    cv BYTEA,
+    stage VARCHAR(11) NOT NULL DEFAULT 'NEW' CHECK (stage IN ('NEW', 'SHORTLISTED', 'INTERVIEW', 'OFFERED', 'HIRED', 'REJECTED', 'WITHDRAWN')),
+    interview_at TIMESTAMP WITH TIME ZONE,
+    interview_place VARCHAR(300) NOT NULL DEFAULT '',
+    hired_no VARCHAR(40),
+    -- The fingerprint of the private link the candidate follows the application with.
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    source VARCHAR(6) NOT NULL DEFAULT 'PUBLIC' CHECK (source IN ('PUBLIC', 'OFFICE')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (vacancy_id, email)
+);
+
+CREATE TABLE IF NOT EXISTS hr_candidate_notes (
+    id VARCHAR(64) PRIMARY KEY,
+    candidate_id VARCHAR(64) NOT NULL REFERENCES hr_candidates(id) ON DELETE CASCADE,
+    by_name VARCHAR(255) NOT NULL DEFAULT '',
+    stage VARCHAR(11),
+    score INTEGER,
+    note VARCHAR(5000) NOT NULL DEFAULT '',
+    emailed BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS hr_candidate_notes_by_candidate ON hr_candidate_notes (candidate_id);
+
+-- ============================================================================================
+-- Modules 24 and 30: reports people keep, with an address to read one from; imports of sheets.
+-- ============================================================================================
+
+CREATE TABLE IF NOT EXISTS rpt_saved (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    owner_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    title VARCHAR(120) NOT NULL,
+    spec JSONB NOT NULL,
+    is_shared BOOLEAN NOT NULL DEFAULT FALSE,
+    -- The fingerprint of the key in the address Power BI reads; the key itself is never kept.
+    feed_hash CHAR(64) UNIQUE,
+    feed_seen_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS rpt_saved_by_tenant ON rpt_saved (institution_id);
+
+CREATE TABLE IF NOT EXISTS imp_jobs (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL,
+    mode VARCHAR(6) NOT NULL CHECK (mode IN ('CREATE', 'UPDATE')),
+    file_name VARCHAR(200) NOT NULL DEFAULT '',
+    -- CHECKED: read and shown, nothing saved yet.
+    state VARCHAR(7) NOT NULL DEFAULT 'CHECKED' CHECK (state IN ('CHECKED', 'RUNNING', 'DONE')),
+    columns JSONB NOT NULL,
+    rows JSONB NOT NULL,
+    results JSONB NOT NULL DEFAULT '[]',
+    total INTEGER NOT NULL DEFAULT 0,
+    ready INTEGER NOT NULL DEFAULT 0,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS imp_jobs_by_tenant ON imp_jobs (institution_id, created_at DESC);
+
+-- ============================================================================================
+-- Module 25: Notification Center. Channels of an institution, what people connected, messages,
+-- every single delivery, and alerts the system raises by itself.
+-- ============================================================================================
+
+-- A Telegram bot, a WhatsApp Business number or the key for browser push. The secret is encrypted.
+CREATE TABLE IF NOT EXISTS ntf_channels (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    channel VARCHAR(10) NOT NULL CHECK (channel IN ('TELEGRAM', 'WHATSAPP', 'PUSH')),
+    settings JSONB NOT NULL DEFAULT '{}',
+    secret TEXT NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (institution_id, channel)
+);
+
+-- A browser or a Telegram chat a person connected themselves.
+CREATE TABLE IF NOT EXISTS ntf_links (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) NOT NULL REFERENCES erp_users(id) ON DELETE CASCADE,
+    channel VARCHAR(10) NOT NULL CHECK (channel IN ('TELEGRAM', 'PUSH')),
+    address VARCHAR(1000) NOT NULL,
+    keys JSONB NOT NULL DEFAULT '{}',
+    label VARCHAR(100) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (channel, address)
+);
+CREATE INDEX IF NOT EXISTS ntf_links_by_user ON ntf_links (user_id);
+CREATE TABLE IF NOT EXISTS ntf_codes (
+    user_id VARCHAR(64) PRIMARY KEY REFERENCES erp_users(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    code_hash CHAR(64) NOT NULL UNIQUE,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ntf_messages (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    title VARCHAR(150) NOT NULL,
+    body VARCHAR(4000) NOT NULL,
+    link VARCHAR(300) NOT NULL DEFAULT '',
+    channels TEXT[] NOT NULL,
+    audience JSONB NOT NULL,
+    audience_label VARCHAR(300) NOT NULL DEFAULT '',
+    state VARCHAR(10) NOT NULL DEFAULT 'SCHEDULED' CHECK (state IN ('SCHEDULED', 'SENDING', 'DONE', 'CANCELLED')),
+    send_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    -- A repeating message stays SCHEDULED; every turn sends a copy of it.
+    repeat VARCHAR(8) NOT NULL DEFAULT 'NONE' CHECK (repeat IN ('NONE', 'DAILY', 'WEEKLY', 'MONTHLY')),
+    repeat_until DATE,
+    source VARCHAR(6) NOT NULL DEFAULT 'PERSON' CHECK (source IN ('PERSON', 'ALERT')),
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS ntf_messages_by_tenant ON ntf_messages (institution_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS ntf_messages_due ON ntf_messages (send_at) WHERE state = 'SCHEDULED';
+
+CREATE TABLE IF NOT EXISTS ntf_deliveries (
+    id VARCHAR(64) PRIMARY KEY,
+    message_id VARCHAR(64) NOT NULL REFERENCES ntf_messages(id) ON DELETE CASCADE,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) REFERENCES erp_users(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL DEFAULT '',
+    channel VARCHAR(10) NOT NULL,
+    address VARCHAR(1000) NOT NULL DEFAULT '',
+    status VARCHAR(8) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'SENDING', 'SENT', 'FAILED', 'SKIPPED')),
+    note VARCHAR(300) NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    due_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    sent_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ntf_deliveries_by_message ON ntf_deliveries (message_id);
+CREATE INDEX IF NOT EXISTS ntf_deliveries_due ON ntf_deliveries (due_at) WHERE status IN ('PENDING', 'SENDING');
+CREATE INDEX IF NOT EXISTS ntf_deliveries_by_tenant ON ntf_deliveries (institution_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS ntf_alert_rules (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL,
+    is_on BOOLEAN NOT NULL DEFAULT FALSE,
+    threshold NUMERIC(6,1) NOT NULL DEFAULT 0,
+    tell TEXT[] NOT NULL,
+    channels TEXT[] NOT NULL,
+    -- A student is not reported again for the same thing within these days.
+    quiet_days INTEGER NOT NULL DEFAULT 14 CHECK (quiet_days BETWEEN 1 AND 90),
+    last_run_on DATE,
+    last_found INTEGER,
+    problem VARCHAR(300) NOT NULL DEFAULT '',
+    PRIMARY KEY (institution_id, kind)
+);
+CREATE TABLE IF NOT EXISTS ntf_alert_log (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    kind VARCHAR(20) NOT NULL,
+    detail VARCHAR(200) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS ntf_alert_log_by_student ON ntf_alert_log (student_id, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS ntf_alert_log_by_tenant ON ntf_alert_log (institution_id, created_at DESC);
+
+-- ======================================================================
+-- AI Analytics (Module 23): what people answered to a piece of advice. The
+-- advice itself is worked out again each time from the records.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS ai_advice_marks (
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    advice_key VARCHAR(250) NOT NULL,
+    state VARCHAR(5) NOT NULL CHECK (state IN ('DONE', 'LATER')),
+    until_on DATE NOT NULL,
+    note VARCHAR(300) NOT NULL DEFAULT '',
+    marked_by VARCHAR(255) NOT NULL DEFAULT '',
+    marked_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (institution_id, advice_key)
+);
+
+-- ======================================================================
+-- Campuses and faculties (Module 2). A department may belong to a faculty
+-- and a campus; a section may be taught at another campus than its
+-- department's.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS inst_campuses (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    code VARCHAR(20) NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    address VARCHAR(500) NOT NULL DEFAULT '',
+    lat NUMERIC(9,6) CHECK (lat BETWEEN -90 AND 90),
+    lng NUMERIC(9,6) CHECK (lng BETWEEN -180 AND 180),
+    phone VARCHAR(30) NOT NULL DEFAULT '',
+    in_charge VARCHAR(150) NOT NULL DEFAULT '',
+    is_main BOOLEAN NOT NULL DEFAULT FALSE,
+    status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CHECK ((lat IS NULL) = (lng IS NULL)),
+    CONSTRAINT inst_campuses_code UNIQUE (institution_id, code)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inst_campuses_one_main ON inst_campuses (institution_id) WHERE is_main;
+
+CREATE TABLE IF NOT EXISTS inst_faculties (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    code VARCHAR(20) NOT NULL,
+    name VARCHAR(150) NOT NULL,
+    dean_id VARCHAR(64) REFERENCES acad_teachers(id) ON DELETE SET NULL,
+    status VARCHAR(10) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'INACTIVE')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    CONSTRAINT inst_faculties_code UNIQUE (institution_id, code)
+);
+
+ALTER TABLE acad_departments ADD COLUMN IF NOT EXISTS faculty_id VARCHAR(64) REFERENCES inst_faculties(id) ON DELETE SET NULL;
+ALTER TABLE acad_departments ADD COLUMN IF NOT EXISTS campus_id VARCHAR(64) REFERENCES inst_campuses(id) ON DELETE SET NULL;
+ALTER TABLE acad_sections ADD COLUMN IF NOT EXISTS campus_id VARCHAR(64) REFERENCES inst_campuses(id) ON DELETE SET NULL;
+ALTER TABLE acad_sections ADD COLUMN IF NOT EXISTS shift VARCHAR(10) NOT NULL DEFAULT '' CHECK (shift IN ('', 'MORNING', 'DAY', 'EVENING'));
+ALTER TABLE acad_courses ADD COLUMN IF NOT EXISTS prerequisite_id VARCHAR(64) REFERENCES acad_courses(id) ON DELETE SET NULL;
+ALTER TABLE acad_courses ADD COLUMN IF NOT EXISTS outcome VARCHAR(2000) NOT NULL DEFAULT '';
+
+-- ======================================================================
+-- Student ID cards (Module 3). One good card per student; a lost or
+-- replaced card keeps its row, so its QR code says it is no longer good.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS idc_designs (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    layout VARCHAR(9) NOT NULL DEFAULT 'LANDSCAPE' CHECK (layout IN ('LANDSCAPE', 'PORTRAIT')),
+    colour CHAR(7) NOT NULL DEFAULT '#1e3a8a',
+    show_qr BOOLEAN NOT NULL DEFAULT TRUE,
+    show_barcode BOOLEAN NOT NULL DEFAULT TRUE,
+    show_blood BOOLEAN NOT NULL DEFAULT FALSE,
+    show_guardian BOOLEAN NOT NULL DEFAULT FALSE,
+    back_text VARCHAR(400) NOT NULL DEFAULT '',
+    signer_name VARCHAR(150) NOT NULL DEFAULT '',
+    signer_title VARCHAR(150) NOT NULL DEFAULT '',
+    valid_months INTEGER NOT NULL DEFAULT 12 CHECK (valid_months BETWEEN 1 AND 84),
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS idc_cards (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    -- 1 for the first card, then 2, 3 for each new one.
+    copy_no INTEGER NOT NULL CHECK (copy_no >= 1),
+    token VARCHAR(32) NOT NULL UNIQUE,
+    -- The number of an RFID or NFC chip in the card, when it has one.
+    chip_no VARCHAR(64),
+    status VARCHAR(10) NOT NULL DEFAULT 'ISSUED' CHECK (status IN ('ISSUED', 'LOST', 'REPLACED', 'CANCELLED')),
+    issued_on DATE NOT NULL,
+    valid_until DATE NOT NULL,
+    request_id VARCHAR(64) REFERENCES student_requests(id) ON DELETE SET NULL,
+    printed_at TIMESTAMP WITH TIME ZONE,
+    handed_at TIMESTAMP WITH TIME ZONE,
+    closed_at TIMESTAMP WITH TIME ZONE,
+    note VARCHAR(300) NOT NULL DEFAULT '',
+    issued_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+    UNIQUE (student_id, copy_no)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idc_cards_one_good ON idc_cards (student_id) WHERE status = 'ISSUED';
+CREATE UNIQUE INDEX IF NOT EXISTS idc_cards_chip ON idc_cards (institution_id, chip_no) WHERE status = 'ISSUED' AND chip_no IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idc_cards_by_tenant ON idc_cards (institution_id, status, valid_until);
+
+-- ======================================================================
+-- Teachers' workload limits and students' feedback (Module 4). Who has
+-- answered is kept apart from what was answered: a paper has no student,
+-- account or time on it.
+-- ======================================================================
+CREATE TABLE IF NOT EXISTS tch_load_limits (
+    institution_id VARCHAR(64) PRIMARY KEY REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    max_hours NUMERIC(4,1) NOT NULL DEFAULT 20 CHECK (max_hours BETWEEN 1 AND 60),
+    max_credits NUMERIC(4,1) NOT NULL DEFAULT 18 CHECK (max_credits BETWEEN 1 AND 60),
+    updated_by VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS tch_feedback_rounds (
+    id VARCHAR(64) PRIMARY KEY,
+    institution_id VARCHAR(64) NOT NULL REFERENCES erp_tenants(id) ON DELETE CASCADE,
+    session_id VARCHAR(64) NOT NULL REFERENCES acad_sessions(id) ON DELETE CASCADE,
+    name VARCHAR(150) NOT NULL,
+    -- [{id, text, kind: RATING | TEXT}]
+    questions JSONB NOT NULL,
+    closes_on DATE NOT NULL,
+    closed_at TIMESTAMP WITH TIME ZONE,
+    -- From then on each teacher sees the answers about their own classes.
+    shared_at TIMESTAMP WITH TIME ZONE,
+    created_by VARCHAR(255) NOT NULL DEFAULT '',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS tch_feedback_rounds_by_tenant ON tch_feedback_rounds (institution_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS tch_feedback_roll (
+    round_id VARCHAR(64) NOT NULL REFERENCES tch_feedback_rounds(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    student_id VARCHAR(64) NOT NULL REFERENCES acad_students(id) ON DELETE CASCADE,
+    has_answered BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (round_id, class_id, student_id)
+);
+CREATE INDEX IF NOT EXISTS tch_feedback_roll_by_student ON tch_feedback_roll (student_id);
+
+CREATE TABLE IF NOT EXISTS tch_feedback_papers (
+    id UUID PRIMARY KEY,
+    round_id VARCHAR(64) NOT NULL REFERENCES tch_feedback_rounds(id) ON DELETE CASCADE,
+    class_id VARCHAR(64) NOT NULL REFERENCES acad_classes(id) ON DELETE CASCADE,
+    -- The teacher when it was answered; a class may change teacher later.
+    teacher_id VARCHAR(64) NOT NULL REFERENCES acad_teachers(id) ON DELETE CASCADE,
+    ratings JSONB NOT NULL,
+    texts JSONB NOT NULL,
+    -- Comments taken out because they insult someone.
+    is_hidden BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS tch_feedback_papers_by_class ON tch_feedback_papers (round_id, class_id);
+CREATE INDEX IF NOT EXISTS tch_feedback_papers_by_teacher ON tch_feedback_papers (teacher_id);

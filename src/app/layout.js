@@ -16,8 +16,8 @@ const geistMono = Geist_Mono({
 import AdminLayoutClient from "@/components/AdminLayoutClient";
 
 export const metadata = {
-  title: "Institution Admin Panel",
-  description: "Super Admin Dashboard",
+  title: "CERIMS Admin Panel",
+  description: "CERIMS: Centralized Education Resource and Information Management System",
 };
 
 // এখানে searchParams প্রপস টি যুক্ত করা হলো

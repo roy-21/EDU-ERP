@@ -55,6 +55,10 @@ export const oneOf = <T extends string>(value: unknown, label: string, options: 
 };
 
 const UNIQUE_MESSAGES: Record<string, string> = {
+  inst_campuses_code: "A campus with this code already exists.",
+  inst_faculties_code: "A faculty with this code already exists.",
+  idc_cards_chip: "Another student's card already has this chip number.",
+  idc_cards_one_good: "This student already has a good card.",
   acad_departments_institution_id_code_key: "A department with this code already exists.",
   acad_programs_institution_id_code_key: "A program with this code already exists.",
   acad_sessions_institution_id_name_key: "A session with this name already exists.",
@@ -111,6 +115,10 @@ export const MORE_UNIQUE_MESSAGES: Record<string, string> = {
   fin_payments_unique_reference: "A confirmed payment with this reference already exists.",
   lib_books_unique_isbn: "A book with this ISBN already exists.",
   lib_loans_one_copy_each: "This borrower already has a copy of this book.",
+  lib_copies_unique_accession: "A copy with this accession number already exists.",
+  lib_copies_unique_rfid: "Another copy already has this RFID tag.",
+  lib_holds_one_open: "This borrower already has a reservation for this book.",
+  lib_digital_loans_one_open: "You already have this e-book.",
   hr_staff_unique_no: "An employee with this number already exists.",
   hr_leave_types_institution_id_name_key: "A leave type with this name already exists.",
   hr_payroll_runs_institution_id_month_key: "A payroll for this month already exists.",

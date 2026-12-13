@@ -3,7 +3,9 @@ import { newId, toIso } from "../hostel/hostel.common";
 import { Actor, audit } from "../identity/identity.service";
 import { fail, inTx, oneOf, text } from "../academics/academics.common";
 import { assistantEngine, Passage } from "./assistant-engine.client";
-import { createEscalation, deliverEscalation, deliveryStatus, settingsService } from "./assistant-escalation.service";
+import { createEscalation, deliverEscalation, deliveryStatus, returnForCorrection, settingsService } from "./assistant-escalation.service";
+import { withUsage } from "./assistant-usage";
+import { addEvent, decideVersion, nameOfUser, versionsOf } from "./assistant-workflow.service";
 import { bestSentences, Hit, knowledgeService, searchKnowledge, SUPPORTED_EXTENSIONS } from "./assistant-knowledge.service";
 import { Asker, liveDataService } from "./assistant-live.service";
 import { intentOf, Language, languageOf } from "./assistant-text";
@@ -67,8 +69,38 @@ type Outcome = {
 
 const sourceOf = (hit: Hit) => ({ kind: hit.kind, id: hit.sourceId, title: hit.title, score: hit.score });
 
+// The question respelled by the model, in English and in Bangla script.
+const respell = async (question: string): Promise<string[]> => {
+  try {
+    return await assistantEngine.rewrite(question);
+  } catch (err: any) {
+    console.warn("[Assistant] Could not respell the question:", err.message);
+    return [];
+  }
+};
+
+// Passages from several lists; each keeps its best score.
+const bestOf = (...lists: Hit[][]): Hit[] => {
+  const best = new Map<string, Hit>();
+  for (const hit of lists.flat()) {
+    const seen = best.get(hit.chunkId);
+    if (!seen || hit.score > seen.score) best.set(hit.chunkId, hit);
+  }
+  return [...best.values()].sort((a, b) => b.score - a.score).slice(0, 6);
+};
+
+const searchAll = async (institutionId: string, queries: string[]): Promise<Hit[]> => {
+  const lists: Hit[][] = [];
+  for (const query of queries) lists.push(await searchKnowledge(institutionId, query, 6));
+  return bestOf(...lists);
+};
+
+// A passage written (at least partly) in the other language from the question.
+const otherLanguage = (hit: Hit, lang: Language) => (lang === "bn" ? /[A-Za-z]{3,}/.test(hit.text) : /[ঀ-৿]/.test(hit.text));
+
 // Answers a knowledge question from approved knowledge, or reports that it cannot.
-const fromKnowledge = async (institutionId: string, question: string, lang: Language, minConfidence: number): Promise<Outcome | null> => {
+// heard: the question came from speech recognition, so some words may be misheard.
+const fromKnowledge = async (institutionId: string, question: string, lang: Language, minConfidence: number, heard = false): Promise<Outcome | null> => {
   const hits = await searchKnowledge(institutionId, question, 6);
   const status = await assistantEngine.status();
 
@@ -76,20 +108,44 @@ const fromKnowledge = async (institutionId: string, question: string, lang: Lang
   if (status.llm) {
     // Shared words, or close meaning. With bge-m3, unrelated text scores about 0.4 and a
     // matching passage 0.6 or more, so meaning alone must reach 0.55.
-    const passages = hits.filter((hit) => Math.max(hit.coverage, hit.similarity) >= 0.2 || (hit.semantic ?? 0) >= 0.55);
+    const relevant = (list: Hit[]) => list.filter((hit) => Math.max(hit.coverage, hit.similarity) >= 0.2 || (hit.semantic ?? 0) >= 0.55);
+    // The question respelled by the model, asked for at most once.
+    let reworded: string[] | null = null;
+    const reword = async () => (reworded ??= await respell(question));
+    let passages = relevant(hits);
+    if (passages.length === 0) {
+      // Nothing found: perhaps a misspelling ("brackfirst"), or an English question about a
+      // Bangla document. The model respells it in English and Bangla and we search again.
+      passages = relevant(await searchAll(institutionId, await reword()));
+    }
     if (passages.length === 0) return null;
     try {
       const institution = (await postgresService.query("SELECT name FROM erp_tenants WHERE id = $1", [institutionId])).rows[0]?.name || "";
-      const result = await assistantEngine.answer({
+      const answerFrom = (list: Hit[], alternatives: string[] | null) => assistantEngine.answer({
         question,
         language: lang,
         institution,
-        passages: passages.map<Passage>((hit) => ({
+        // Each passage carries its date, so when two documents disagree the newer one is used.
+        passages: list.map<Passage>((hit) => ({
           id: hit.chunkId,
-          title: hit.kind === "KNOWLEDGE" ? "Approved answer" : hit.title,
+          title: `${hit.kind === "KNOWLEDGE" ? "Approved answer" : hit.title}${hit.date ? ` (dated ${hit.date.slice(0, 10)})` : ""}`,
           text: hit.kind === "KNOWLEDGE" ? `Question: ${hit.text.split("\n")[0].replace(/^Question: /, "")}\nAnswer: ${hit.answer}${hit.explanation ? `\n${hit.explanation}` : ""}` : hit.text,
         })),
+        ...(alternatives?.length ? { reworded: alternatives } : {}),
       });
+      const hadRewording = reworded !== null;
+      let result = await answerFrom(passages, reworded);
+      // A Bangla question about an English passage (or the other way round), or a spoken
+      // question with misheard words ("শোকালের" for "সকালের"), is where a small model most often
+      // says "not in the passages". Once more, with the question respelled in English and
+      // Bangla, and with what that wording finds.
+      if (!result.answerable && !hadRewording && (heard || passages.some((hit) => otherLanguage(hit, lang)))) {
+        const queries = await reword();
+        if (queries.length) {
+          passages = bestOf(passages, relevant(await searchAll(institutionId, queries)));
+          result = await answerFrom(passages, queries);
+        }
+      }
       if (!result.answerable || !result.answer.trim()) return null;
       const used = passages.filter((hit) => result.usedSourceIds.includes(hit.chunkId));
       const cited = used.length ? used : passages.slice(0, 1);
@@ -119,7 +175,8 @@ const fromKnowledge = async (institutionId: string, question: string, lang: Lang
       sources: [sourceOf(approved)],
     };
   }
-  const document = hits.filter((hit) => hit.kind === "DOCUMENT").sort((a, b) => b.coverage - a.coverage)[0];
+  // Equally good passages: the newer document wins.
+  const document = hits.filter((hit) => hit.kind === "DOCUMENT").sort((a, b) => b.coverage - a.coverage || (b.date || "").localeCompare(a.date || ""))[0];
   const documentBar = Math.max(0.75, minConfidence);
   if (document && Math.max(document.coverage, document.semantic ?? 0) >= documentBar) {
     return {
@@ -143,31 +200,44 @@ export const askService = {
     const intent = intentOf(question);
     const settings = await settingsService.get(asker.institutionId);
 
-    let outcome: Outcome;
-    let topic = "";
-    if (intent.kind === "ACTION") {
-      outcome = { status: "REFUSED", answer: REFUSAL(lang), source: "REFUSAL", mode: "RULE", confidence: null, sources: [] };
-    } else if (intent.kind === "LIVE_DATA") {
-      topic = intent.topic;
-      const live = await liveDataService.answer(asker, intent.topic, question, lang, settings.timezone);
-      outcome = { status: live.status, answer: live.answer, source: "ERP", mode: "RULE", confidence: null, sources: [{ kind: "ERP", id: intent.topic, title: intent.topic }] };
-    } else {
-      const found = await fromKnowledge(asker.institutionId, question, lang, settings.minConfidence);
-      outcome = found || { status: "ESCALATED", answer: FORWARDED(lang), source: "ESCALATION", mode: "RULE", confidence: null, sources: [] };
-    }
-
     const id = newId();
+    const started = Date.now();
+    let outcome: Outcome = { status: "ESCALATED", answer: FORWARDED(lang), source: "ESCALATION", mode: "RULE", confidence: null, sources: [] };
+    let topic = "";
+    // Every AI call made for this question counts its tokens against the asker and the question.
+    await withUsage({ institutionId: asker.institutionId, userId: asker.userId, role: asker.role, questionId: id }, async () => {
+      if (intent.kind === "ACTION") {
+        outcome = { status: "REFUSED", answer: REFUSAL(lang), source: "REFUSAL", mode: "RULE", confidence: null, sources: [] };
+      } else if (intent.kind === "LIVE_DATA") {
+        topic = intent.topic;
+        const live = await liveDataService.answer(asker, intent.topic, question, lang, settings.timezone);
+        outcome = { status: live.status, answer: live.answer, source: "ERP", mode: "RULE", confidence: null, sources: [{ kind: "ERP", id: intent.topic, title: intent.topic }] };
+        // No meal schedule for today in the ERP: the standing rule may be in a document
+        // ("breakfast is served 7 to 9"). Today's ERP schedule, when there is one, comes first.
+        if (live.status === "NO_DATA" && (intent.topic === "MEAL_TIME" || intent.topic === "MEAL_MENU")) {
+          const found = await fromKnowledge(asker.institutionId, question, lang, settings.minConfidence, channel === "VOICE");
+          if (found) outcome = found;
+        }
+      } else {
+        const found = await fromKnowledge(asker.institutionId, question, lang, settings.minConfidence, channel === "VOICE");
+        if (found) outcome = found;
+      }
+    });
+    const latencyMs = Date.now() - started;
+
     let escalationId: string | null = null;
     await inTx(async (tx) => {
       await tx.query(
         `INSERT INTO ai_questions (id, institution_id, asked_by, asker_name, asker_role, question, language, kind, topic, status, answer, answer_source,
-           mode, confidence, sources, answered_at, channel)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+           mode, confidence, sources, answered_at, channel, latency_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
         [id, asker.institutionId, asker.userId, asker.fullName, asker.role, question, lang, intent.kind, topic, outcome.status, outcome.answer, outcome.source,
           outcome.mode, outcome.confidence === null ? null : Math.round(outcome.confidence * 1000) / 1000, JSON.stringify(outcome.sources),
-          outcome.status === "ESCALATED" ? null : new Date(), channel]
+          outcome.status === "ESCALATED" ? null : new Date(), channel, latencyMs]
       );
-      if (outcome.status === "ESCALATED") escalationId = (await createEscalation(tx, asker.institutionId, id, question)).id;
+      if (outcome.status === "ESCALATED") {
+        escalationId = (await createEscalation(tx, asker.institutionId, id, question, { byUserId: asker.userId, byName: asker.fullName })).id;
+      }
       if (outcome.status === "REFUSED") {
         await audit(tx, { institutionId: asker.institutionId, userId: asker.userId, email: asker.fullName }, "assistant.action.refused", "ai_question", id,
           `Refused a request to change data: "${question.slice(0, 300)}"`);
@@ -234,11 +304,27 @@ const reviewFromRow = (row: any) => ({
   reviewedAt: toIso(row.reviewed_at),
   reviewNote: row.review_note,
   knowledgeId: row.knowledge_id,
+  categoryName: row.category_name || "",
+  correctionRound: Number(row.correction_round || 0),
+  source: row.escalation_source || "UNANSWERED",
+  contextNote: row.context_note || "",
+  versionCount: Number(row.version_count || 0),
   createdAt: toIso(row.created_at),
 });
 
-const REVIEW_SELECT = `SELECT r.*, e.answered_via, e.contact_name, q.asker_name, q.created_at AS asked_at
-  FROM ai_reviews r JOIN ai_questions q ON q.id = r.question_id LEFT JOIN ai_escalations e ON e.id = r.escalation_id`;
+const REVIEW_SELECT = `SELECT r.*, e.answered_via, e.contact_name, e.correction_round, e.source AS escalation_source, e.context_note, k.name AS category_name,
+    q.asker_name, q.created_at AS asked_at, (SELECT COUNT(*) FROM ai_answer_versions v WHERE v.escalation_id = r.escalation_id) AS version_count
+  FROM ai_reviews r JOIN ai_questions q ON q.id = r.question_id LEFT JOIN ai_escalations e ON e.id = r.escalation_id
+  LEFT JOIN ai_categories k ON k.id = e.category_id`;
+
+const reviewEvent = async (tx: any, review: any, actor: Actor, actorName: string, action: string, version: number | null, comment: string, stage: string) => {
+  if (!review.escalation_id) return;
+  // The decision is about someone's answer: it shows in that person's activity too.
+  const author = version === null ? null
+    : (await tx.query("SELECT submitted_by_user, submitted_by FROM ai_answer_versions WHERE escalation_id = $1 AND version = $2", [review.escalation_id, version])).rows[0];
+  await addEvent(tx, { escalationId: review.escalation_id, questionId: review.question_id, institutionId: review.institution_id, action,
+    actorUserId: actor.userId, actorName, version, comment, stage, toUserId: author?.submitted_by_user || null, toName: author?.submitted_by || "" });
+};
 
 export const reviewsService = {
   async list(institutionId: string, status = "PENDING") {
@@ -249,10 +335,38 @@ export const reviewsService = {
     return rows.map(reviewFromRow);
   },
 
+  // One review with every answer version submitted for the question, oldest first.
   async get(institutionId: string, id: string) {
     const { rows } = await postgresService.query(`${REVIEW_SELECT} WHERE r.institution_id = $1 AND r.id = $2`, [institutionId, id]);
     if (!rows[0]) fail(404, "Review not found.");
-    return reviewFromRow(rows[0]);
+    return { ...reviewFromRow(rows[0]), versions: rows[0].escalation_id ? await versionsOf(postgresService, rows[0].escalation_id) : [] };
+  },
+
+  // The answer is wrong or incomplete: it goes back, with the reviewer's comment, to the person
+  // who wrote it or to another eligible person. The submitted version is kept as it was.
+  async requestCorrection(actor: Actor, id: string, body: any) {
+    const comment = text(body?.comment, "Correction comment", 2000, true);
+    if (comment.length < 3) fail(400, "Write what needs to be corrected.");
+    const contactId = text(body?.contactId, "Responsible person", 64) || null;
+    let escalationId = "";
+    let delivered = false;
+    await inTx(async (tx) => {
+      const review = (await tx.query("SELECT * FROM ai_reviews WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id])).rows[0];
+      if (!review) fail(404, "Review not found.");
+      if (review.status !== "PENDING") fail(409, "This review is already decided.");
+      if (!review.escalation_id) fail(409, "This answer was not forwarded to anyone, so there is nobody to correct it.");
+      const escalation = (await tx.query(
+        `SELECT e.*, q.question FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id WHERE e.id = $1 FOR UPDATE OF e`, [review.escalation_id])).rows[0];
+      const name = await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
+      const version = await decideVersion(tx, escalation.id, "CORRECTION", actor, name, comment);
+      await tx.query("UPDATE ai_reviews SET status = 'RETURNED', reviewed_by = $2, reviewed_at = NOW(), review_note = $3 WHERE id = $1", [id, name, comment.slice(0, 500)]);
+      await reviewEvent(tx, review, actor, name, "CORRECTION_REQUESTED", version, comment, "CORRECTION");
+      delivered = await returnForCorrection(tx, actor, name, escalation, comment, contactId);
+      await audit(tx, actor, "assistant.review.correction", "ai_review", id, `Asked for a correction of the answer to "${review.question.slice(0, 200)}". ${comment.slice(0, 300)}`);
+      escalationId = escalation.id;
+    });
+    if (delivered) await deliverEscalation(escalationId).catch((err) => console.error("[Assistant] Delivery failed:", err.message));
+    return this.get(actor.institutionId, id);
   },
 
   // Saves the admin's edits without approving yet.
@@ -287,6 +401,10 @@ export const reviewsService = {
         "UPDATE ai_questions SET status = 'ANSWERED_LATER', answer = $2, answer_source = 'HUMAN', mode = 'REVIEWED', answered_at = NOW() WHERE id = $1",
         [review.question_id, [finalAnswer, explanation].filter(Boolean).join("\n\n")]
       );
+      const name = await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
+      const version = review.escalation_id ? await decideVersion(tx, review.escalation_id, "APPROVED", actor, name, text(body?.note, "Note", 500)) : null;
+      await reviewEvent(tx, review, actor, name, "APPROVED", version, text(body?.note, "Note", 500), "APPROVED");
+      await reviewEvent(tx, review, actor, "System", "KNOWLEDGE_UPDATED", null, "The approved answer was added to the assistant's knowledge.", "APPROVED");
       await audit(tx, actor, "assistant.review.approve", "ai_review", id, `Approved an answer to "${question.slice(0, 200)}". The assistant can now use it.`);
     });
     return this.get(actor.institutionId, id);
@@ -295,10 +413,13 @@ export const reviewsService = {
   async reject(actor: Actor, id: string, body: any) {
     const note = text(body?.note, "Reason", 500, true);
     await inTx(async (tx) => {
-      const review = (await tx.query("SELECT status, question FROM ai_reviews WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id])).rows[0];
+      const review = (await tx.query("SELECT * FROM ai_reviews WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id])).rows[0];
       if (!review) fail(404, "Review not found.");
       if (review.status !== "PENDING") fail(409, "This review is already decided.");
       await tx.query("UPDATE ai_reviews SET status = 'REJECTED', reviewed_by = $2, reviewed_at = NOW(), review_note = $3 WHERE id = $1", [id, actor.email, note]);
+      const name = await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
+      const version = review.escalation_id ? await decideVersion(tx, review.escalation_id, "REJECTED", actor, name, note) : null;
+      await reviewEvent(tx, review, actor, name, "REJECTED", version, note, "REJECTED");
       await audit(tx, actor, "assistant.review.reject", "ai_review", id, `Rejected an answer to "${review.question.slice(0, 200)}". ${note}`);
     });
     return this.get(actor.institutionId, id);
@@ -380,6 +501,7 @@ export const analyticsService = {
 
   async status() {
     const ai = await assistantEngine.status(true);
-    return { ai, delivery: deliveryStatus(), supportedFiles: SUPPORTED_EXTENSIONS };
+    const { schedulerHealth } = await import("./assistant.scheduler");
+    return { ai, delivery: deliveryStatus(), supportedFiles: SUPPORTED_EXTENSIONS, jobs: { ...schedulerHealth } };
   },
 };

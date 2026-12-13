@@ -1,3 +1,6 @@
+import { decryptSecret } from "../hostel/hostel-secrets";
+import { hashOfCode, stepOf } from "./totp";
+import { kindOfType, TenantKind } from "./tenant-types";
 import { randomInt } from "node:crypto";
 import { PoolClient } from "pg";
 import bcrypt from "bcryptjs";
@@ -130,7 +133,7 @@ export const recordEmail = async (
 
 const brandOf = async (institutionId: string) => {
   const { rows } = await postgresService.query("SELECT name FROM erp_tenants WHERE id = $1", [institutionId]);
-  return rows[0]?.name || "ERP";
+  return rows[0]?.name || "CERIMS";
 };
 
 // ---- Audit ----------------------------------------------------------------
@@ -187,7 +190,7 @@ const ROLE_CHAIN = `
                 AND NOT EXISTS (SELECT 1 FROM erp_roles x WHERE x.id = c.parent_role_id AND x.institution_id = u.institution_id) LIMIT 1))`;
 
 const PRINCIPAL = `
-  SELECT u.*, t.status AS tenant_status, t.name AS tenant_name, r.name AS role_name,
+  SELECT u.*, t.status AS tenant_status, t.name AS tenant_name, t.type AS tenant_type, r.name AS role_name,
     (${ROLE_CHAIN}) AS role_chain,
     (${ACTIVE_MODULES}) AS modules,
     (SELECT st.data->>'maintenanceMode' FROM erp_settings st WHERE st.tenant_id = u.institution_id AND st.section = 'general') AS maintenance_mode,
@@ -215,6 +218,8 @@ export type Principal = {
   linkedId: string | null;
   mustChangePassword: boolean;
   tenantName: string;
+  tenantType: string;
+  tenantKind: TenantKind;
 };
 
 const principalFromRow = (row: any): Principal => ({
@@ -238,7 +243,31 @@ const principalFromRow = (row: any): Principal => ({
   linkedId: row.linked_id,
   mustChangePassword: row.must_change_password,
   tenantName: row.tenant_name,
+  tenantType: row.tenant_type,
+  tenantKind: kindOfType(row.tenant_type),
 });
+
+// What another user may do now, e.g. to check that a person can be given a task. Null when the
+// account is inactive, cannot sign in, or belongs to another institution.
+export const permissionsOfUser = async (institutionId: string, userId: string): Promise<string[] | null> => {
+  const { rows } = await postgresService.query(`${PRINCIPAL} WHERE u.id = $1 AND u.institution_id = $2`, [userId, institutionId]);
+  const row = rows[0];
+  if (!row || row.status !== "ACTIVE" || row.tenant_status !== "ACTIVE") return null;
+  if (SYSTEM_ROLES[row.role] && !SYSTEM_ROLES[row.role].canLogIn) return null;
+  return principalFromRow(row).permissions;
+};
+
+// The active staff of an institution who may do any one of these now, e.g. to tell them about new work.
+// Student and guardian accounts are never included.
+export const usersWithPermission = async (institutionId: string, ...anyOf: string[]): Promise<{ userId: string; fullName: string; email: string }[]> => {
+  const { rows } = await postgresService.query(
+    `${PRINCIPAL} WHERE u.institution_id = $1 AND u.status = 'ACTIVE' AND u.role NOT IN ('STUDENT', 'GUARDIAN') ORDER BY u.full_name`, [institutionId]);
+  return rows
+    .filter((row: any) => row.tenant_status === "ACTIVE" && (!SYSTEM_ROLES[row.role] || SYSTEM_ROLES[row.role].canLogIn))
+    .map((row: any): Principal => principalFromRow(row))
+    .filter((principal: Principal) => anyOf.some((key) => principal.permissions.includes(key)))
+    .map((principal: Principal) => ({ userId: principal.userId, fullName: principal.fullName || principal.username, email: principal.email }));
+};
 
 // Read on every request, so a role change, override or deactivation applies at once.
 export const loadPrincipal = async (userId: string, issuedAt: number): Promise<{ principal?: Principal; problem?: { status: number; message: string; code?: string } }> => {
@@ -253,6 +282,9 @@ export const loadPrincipal = async (userId: string, issuedAt: number): Promise<{
   if (issuedAt < Math.floor(new Date(row.password_changed_at).getTime() / 1000)) {
     return { problem: { status: 401, message: "Your password was changed. Sign in again." } };
   }
+  if (row.signed_out_at && issuedAt < Math.floor(new Date(row.signed_out_at).getTime() / 1000)) {
+    return { problem: { status: 401, message: "You were signed out of every device. Sign in again." } };
+  }
   return { principal: principalFromRow(row) };
 };
 
@@ -260,7 +292,34 @@ export const loadPrincipal = async (userId: string, issuedAt: number): Promise<{
 
 const ALWAYS_HASH = bcrypt.hashSync("timing-equaliser", 4);
 
-export const authenticate = async (identifier: string, password: string) => {
+const stopWhileLocked = (row: any) => {
+  if (!row.locked_until || new Date(row.locked_until) <= new Date()) return;
+  const minutes = Math.ceil((new Date(row.locked_until).getTime() - Date.now()) / 60_000);
+  fail(423, `Too many failed attempts. Try again in ${minutes} minute(s).`);
+};
+
+// A wrong password or a wrong code. It goes on the account's own activity, so its admin can see it.
+const noteFailure = async (row: any, what: string) => {
+  const { rows } = await postgresService.query(
+    `UPDATE erp_users SET failed_logins = failed_logins + 1,
+       locked_until = CASE WHEN failed_logins + 1 >= $2 THEN NOW() + ($3 || ' minutes')::interval ELSE locked_until END
+     WHERE id = $1 RETURNING failed_logins`,
+    [row.id, MAX_FAILED_LOGINS, String(LOCK_MINUTES)]
+  );
+  await audit(postgresService, { institutionId: row.institution_id, userId: row.id, email: row.email || row.username }, "Sign-in Failed", "Session", row.id,
+    `${what} for ${row.username}${(rows[0]?.failed_logins || 0) >= MAX_FAILED_LOGINS ? `; locked for ${LOCK_MINUTES} minutes` : ""}.`);
+};
+
+const passwordFits = async (row: any, password: string) => row.password_hash.startsWith("$2") && (await bcrypt.compare(password, row.password_hash));
+
+const stopUnlessAllowed = (row: any) => {
+  if (row.status !== "ACTIVE") fail(403, row.tenant_status === "PENDING" ? "Your institution's registration is still being reviewed." : "This account is disabled.");
+  if (SYSTEM_ROLES[row.role] && !SYSTEM_ROLES[row.role].canLogIn) fail(403, "This person does not have system access.");
+  if (row.tenant_status !== "ACTIVE") fail(403, row.tenant_status === "PENDING" ? "Your institution's registration is still being reviewed." : "Your institution's account is not active.");
+  if (row.maintenance_mode === "true" && !ADMIN_ROLES.has(row.role)) fail(503, "The system is under maintenance. Please try again later.");
+};
+
+const checkPassword = async (identifier: string, password: string) => {
   const value = identifier.trim().toLowerCase();
   const { rows } = await postgresService.query(
     `${PRINCIPAL} WHERE LOWER(u.username) = $1 OR LOWER(u.email) = $1`,
@@ -275,46 +334,102 @@ export const authenticate = async (identifier: string, password: string) => {
     fail(401, "Invalid credentials.");
   }
 
-  if (row.locked_until && new Date(row.locked_until) > new Date()) {
-    const minutes = Math.ceil((new Date(row.locked_until).getTime() - Date.now()) / 60_000);
-    fail(423, `Too many failed attempts. Try again in ${minutes} minute(s).`);
-  }
-
-  const valid = row.password_hash.startsWith("$2") && (await bcrypt.compare(password, row.password_hash));
-  if (!valid) {
-    await postgresService.query(
-      `UPDATE erp_users SET failed_logins = failed_logins + 1,
-         locked_until = CASE WHEN failed_logins + 1 >= $2 THEN NOW() + ($3 || ' minutes')::interval ELSE locked_until END
-       WHERE id = $1`,
-      [row.id, MAX_FAILED_LOGINS, String(LOCK_MINUTES)]
-    );
-    // The attempt goes on the account's own activity, so its admin can see it.
-    await audit(postgresService, { institutionId: row.institution_id, userId: row.id, email: row.email || row.username }, "Sign-in Failed", "Session", row.id,
-      `Wrong password for ${row.username}${row.failed_logins + 1 >= MAX_FAILED_LOGINS ? `; locked for ${LOCK_MINUTES} minutes` : ""}.`);
+  stopWhileLocked(row);
+  if (!(await passwordFits(row, password))) {
+    await noteFailure(row, "Wrong password");
     fail(401, "Invalid credentials.");
   }
+  stopUnlessAllowed(row);
+  return row;
+};
 
-  if (row.status !== "ACTIVE") fail(403, row.tenant_status === "PENDING" ? "Your institution's registration is still being reviewed." : "This account is disabled.");
-  if (SYSTEM_ROLES[row.role] && !SYSTEM_ROLES[row.role].canLogIn) fail(403, "This person does not have system access.");
-  if (row.tenant_status !== "ACTIVE") fail(403, row.tenant_status === "PENDING" ? "Your institution's registration is still being reviewed." : "Your institution's account is not active.");
-  if (row.maintenance_mode === "true" && !ADMIN_ROLES.has(row.role)) fail(503, "The system is under maintenance. Please try again later.");
-
+const signedIn = async (row: any) => {
   await postgresService.query("UPDATE erp_users SET failed_logins = 0, locked_until = NULL, last_login_at = NOW() WHERE id = $1", [row.id]);
   await audit(postgresService, { institutionId: row.institution_id, userId: row.id, email: row.email || row.username }, "Signed In", "Session", row.id, `${row.username} signed in.`);
   return principalFromRow(row);
 };
 
-export const changePassword = async (identifier: string, currentPassword: string, newPassword: unknown) => {
-  const principal = await authenticate(identifier, currentPassword).catch((err) => {
+// The right password signs a person in, unless their account also asks for a code from their phone.
+// Until that code is given nothing is recorded as signed in, and wrong tries are not forgotten.
+export const signIn = async (identifier: string, password: string): Promise<{ principal?: Principal; waitingFor?: string }> => {
+  const row = await checkPassword(identifier, password);
+  return row.two_step_on_at ? { waitingFor: row.id } : { principal: await signedIn(row) };
+};
+
+const rowById = async (userId: string) => {
+  const { rows } = await postgresService.query(`${PRINCIPAL} WHERE u.id = $1`, [userId]);
+  if (!rows[0]) fail(401, "This account no longer exists.");
+  return rows[0];
+};
+
+// A code from the authenticator app, or one of the recovery codes. Each works once.
+const checkCode = async (row: any, given: unknown) => {
+  const code = typeof given === "string" ? given.trim() : "";
+  if (!code || code.length > 40) fail(400, "Type the code.");
+  const digits = code.replace(/\s/g, "");
+  if (/^\d{6}$/.test(digits)) {
+    let secret = "";
+    try {
+      secret = decryptSecret(row.two_step_secret);
+    } catch {
+      fail(503, "The server can no longer read this account's two-step setting. Use a recovery code, then set it up again.");
+    }
+    const step = stepOf(secret, digits);
+    if (step !== null && (await postgresService.query("UPDATE erp_users SET two_step_last = $2 WHERE id = $1 AND two_step_last < $2", [row.id, step])).rowCount) return;
+  } else {
+    const { rows } = await postgresService.query(
+      "UPDATE erp_users SET two_step_codes = ARRAY_REMOVE(two_step_codes, $2) WHERE id = $1 AND $2 = ANY(two_step_codes) RETURNING CARDINALITY(two_step_codes) AS left_over", [row.id, hashOfCode(code)]);
+    if (rows[0]) {
+      await audit(postgresService, { institutionId: row.institution_id, userId: row.id, email: row.email || row.username }, "Recovery Code Used", "Session", row.id, `${row.username} used a recovery code; ${rows[0].left_over} left.`);
+      return;
+    }
+  }
+  await noteFailure(row, "Wrong two-step code");
+  fail(401, "That code is not right. Use the newest code your app shows; each code works once.");
+};
+
+export const signInWithCode = async (userId: string, code: unknown): Promise<Principal> => {
+  const row = await rowById(userId);
+  stopWhileLocked(row);
+  stopUnlessAllowed(row);
+  if (!row.two_step_on_at) fail(401, "Two-step sign-in was switched off. Sign in again.");
+  await checkCode(row, code);
+  return signedIn(row);
+};
+
+// Asked again before an important change to one's own account. Wrong tries count as at sign-in.
+export const proveSelf = async (userId: string, password: unknown, code?: unknown) => {
+  const row = await rowById(userId);
+  stopWhileLocked(row);
+  // 403, not 401: the session is fine, so the page must not sign the person out.
+  if (typeof password !== "string" || !password) fail(400, "Type your password.");
+  if (!(await passwordFits(row, password as string))) {
+    await noteFailure(row, "Wrong password");
+    fail(403, "That password is not right.");
+  }
+  if (row.two_step_on_at) {
+    await checkCode(row, code).catch((err) => {
+      throw err instanceof HostelError && err.statusCode === 401 ? new HostelError(403, err.message) : err;
+    });
+  }
+  return row;
+};
+
+// signedInAs is the person whose session came with the request, if any. With two-step sign-in on,
+// the password alone must not be enough to get a new session here.
+export const changePassword = async (identifier: string, currentPassword: string, newPassword: unknown, signedInAs: string | null) => {
+  const row = await checkPassword(identifier, currentPassword).catch((err) => {
     if (err instanceof HostelError && err.statusCode === 401) throw new HostelError(401, "Current password is incorrect.");
     throw err;
   });
+  if (row.two_step_on_at && signedInAs !== row.id) fail(403, "This account uses two-step sign-in. Sign in first, then change the password.");
+  const principal = principalFromRow(row);
   const password = checkNewPassword(newPassword);
   if (password === currentPassword) fail(400, "Choose a password different from the current one.");
   // Whole seconds, so a token issued in the same second as the change still counts as newer.
   await postgresService.query(
     `UPDATE erp_users SET password_hash = $2, must_change_password = FALSE,
-       password_changed_at = DATE_TRUNC('second', NOW()), updated_at = NOW() WHERE id = $1`,
+       password_changed_at = DATE_TRUNC('second', NOW()), failed_logins = 0, locked_until = NULL, updated_at = NOW() WHERE id = $1`,
     [principal.userId, await hashPassword(password)]
   );
   await audit(postgresService, { institutionId: principal.institutionId, userId: principal.userId, email: principal.email }, "Password Changed", "User", principal.userId, `${principal.username} changed their password.`);
@@ -680,7 +795,7 @@ const assertNotOwner = (actor: Actor, user: { id: string; isOwner: boolean }, wh
   if (user.isOwner && actor.userId !== user.id) fail(403, `This is the subscription owner's account. Nobody else can ${what} it.`);
 };
 
-const entitledModules = async (institutionId: string) => {
+export const entitledModules = async (institutionId: string) => {
   const { rows } = await postgresService.query(
     `SELECT module_id FROM erp_tenant_modules WHERE tenant_id = $1 AND status = 'ACTIVE'
        AND starts_on <= CURRENT_DATE AND (ends_on IS NULL OR ends_on >= CURRENT_DATE)`,
@@ -986,6 +1101,29 @@ export const usersService = {
     return { delivered: true };
   },
 
+  // Ends every session of one person, for example when a phone is lost.
+  async signOut(actor: Actor, id: string) {
+    const user = await this.get(actor.institutionId, id);
+    if (user.role === "SUPER_ADMIN" && actor.role !== "SUPER_ADMIN") fail(403, "Only a super admin can sign out a super admin.");
+    assertNotOwner(actor, user, "sign out");
+    await postgresService.query("UPDATE erp_users SET signed_out_at = DATE_TRUNC('second', NOW()) WHERE institution_id = $1 AND id = $2", [actor.institutionId, id]);
+    await audit(postgresService, actor, "Signed Out", "User", id, `Signed ${user.username} out of every device.`);
+    return { signedOut: true };
+  },
+
+  // For someone who lost their phone and their recovery codes. Their password still holds.
+  async removeTwoStep(actor: Actor, id: string) {
+    const user = await this.get(actor.institutionId, id);
+    if (id === actor.userId) fail(403, "Switch off your own two-step sign-in under My sign-in security.");
+    if (user.role === "SUPER_ADMIN" && actor.role !== "SUPER_ADMIN") fail(403, "Only a super admin can change a super admin.");
+    assertNotOwner(actor, user, "change");
+    const { rowCount } = await postgresService.query(
+      `UPDATE erp_users SET two_step_on_at = NULL, two_step_secret = '', two_step_codes = '{}' WHERE institution_id = $1 AND id = $2 AND two_step_on_at IS NOT NULL`, [actor.institutionId, id]);
+    if (!rowCount) fail(409, "This person does not use two-step sign-in.");
+    await audit(postgresService, actor, "Two-step Removed", "User", id, `Switched off two-step sign-in for ${user.username}.`);
+    return { twoStep: false };
+  },
+
   async permissions(institutionId: string, id: string) {
     const { rows } = await postgresService.query(`${PRINCIPAL} WHERE u.institution_id = $1 AND u.id = $2`, [institutionId, id]);
     if (!rows[0]) fail(404, "User not found.");
@@ -1086,11 +1224,17 @@ export const usersService = {
       if (!rows[0]) fail(400, `No student with ID ${ward.studentId} was found.`);
     }
     await postgresService.transaction(async (tx) => {
+      // What each kept link allows (primary, emergency contact, pickup) stays as it was.
+      const before = new Map<string, any>((await tx.query(
+        "SELECT * FROM erp_guardian_links WHERE guardian_user_id = $1", [id])).rows.map((row: any) => [row.student_id.toLowerCase(), row]));
       await tx.query("DELETE FROM erp_guardian_links WHERE guardian_user_id = $1", [id]);
       for (const ward of wards) {
+        const kept = before.get(ward.studentId.toLowerCase());
         await tx.query(
-          "INSERT INTO erp_guardian_links (guardian_user_id, institution_id, student_id, relationship, created_by) VALUES ($1, $2, $3, $4, $5)",
-          [id, actor.institutionId, ward.studentId, ward.relationship, actor.email]
+          `INSERT INTO erp_guardian_links (guardian_user_id, institution_id, student_id, relationship, created_by, is_primary, emergency_contact, can_pickup, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [id, actor.institutionId, ward.studentId, ward.relationship, kept?.created_by || actor.email, kept?.is_primary || false,
+            kept?.emergency_contact || false, kept ? kept.can_pickup : true, kept?.created_at || new Date()]
         );
       }
       await audit(tx, actor, "Linked", "User", id, `${user.username} may now see: ${wards.map((item: any) => item.studentId).join(", ") || "no students"}.`);

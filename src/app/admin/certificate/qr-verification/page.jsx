@@ -1,9 +1,6 @@
+import { redirect } from "next/navigation";
 
-import CertificateList from "../_components/CertificateList";
-import { certificatePages } from "../_components/certificateData";
-
-export default function QRVerificationPage() {
-  return (
-    <CertificateList config={certificatePages.qrVerification} />
-  );
+// Scanning the QR and typing the code are one thing.
+export default function Page() {
+  redirect("/admin/certificate/online-verification");
 }

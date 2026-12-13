@@ -21,11 +21,19 @@ export const financeApi = {
   invoice: (id) => api.get(`/finance/invoices/${id}`),
   createInvoice: (body) => api.post("/finance/invoices", body),
   generate: (body) => api.post("/finance/invoices/generate", body),
+  // Where the institution wants approval first, these three answer { approval: { id, referenceNo, title } }
+  // instead of doing it; approvalSettings says which ones.
+  approvalSettings: () => api.get("/finance/approval-settings"),
   cancel: (id, reason) => api.post(`/finance/invoices/${id}/cancel`, { reason }),
   adjust: (id, body) => api.post(`/finance/invoices/${id}/adjustments`, body),
   payments: (filters) => api.get(`/finance/payments${qs(filters)}`),
   pay: (body) => api.post("/finance/payments", body),
   reverse: (id, reason) => api.post(`/finance/payments/${id}/reverse`, { reason }),
+  onlinePayments: (status) => api.get(`/finance/online-payments${qs({ status })}`),
+  verifyOnline: (id) => api.post(`/finance/online-payments/${id}/verify`, {}),
+  bkashConfig: () => api.get("/finance/bkash/config"),
+  saveBkash: (body) => api.put("/finance/bkash/config", body),
+  testBkash: () => api.post("/finance/bkash/test", {}),
 };
 
 export const noticesApi = {
@@ -77,6 +85,37 @@ export const hrApi = {
   me: () => api.get("/hr/me"),
   applyLeave: (body) => api.post("/hr/me/leave", body),
   withdrawLeave: (id) => api.post(`/hr/me/leave/${id}/cancel`, {}),
+  myAttendance: (month) => api.get(`/hr/me/attendance${qs({ month })}`),
+  signAttendance: () => api.post("/hr/me/attendance", {}),
+  myCareer: () => api.get("/hr/me/career"),
+  myReviews: () => api.get("/hr/me/reviews"),
+  review: (id) => api.get(`/hr/reviews/${id}`),
+  selfReview: (id, body) => api.post(`/hr/reviews/${id}/self`, body),
+  finishReview: (id, body) => api.post(`/hr/reviews/${id}/finish`, body),
+  seenReview: (id, answer) => api.post(`/hr/reviews/${id}/seen`, { answer }),
+  attendanceSettings: () => api.get("/hr/attendance/settings"),
+  saveAttendanceSettings: (body) => api.put("/hr/attendance/settings", body),
+  attendanceDay: (day) => api.get(`/hr/attendance/day${qs({ day })}`),
+  saveAttendanceDay: (day, entries) => api.put("/hr/attendance/day", { day, entries }),
+  attendanceMonth: (filters) => api.get(`/hr/attendance/month${qs(filters)}`),
+  career: (filters) => api.get(`/hr/career${qs(filters)}`),
+  careerCandidates: () => api.get("/hr/career/candidates"),
+  proposeChange: (body) => api.post("/hr/career", body),
+  decideChange: (id, decision, note) => api.post(`/hr/career/${id}/decide`, { decision, note }),
+  reviewCycles: () => api.get("/hr/review-cycles"),
+  reviewCycle: (id) => api.get(`/hr/review-cycles/${id}`),
+  startReviewCycle: (body) => api.post("/hr/review-cycles", body),
+  reviewers: () => api.get("/hr/review-cycles/reviewers"),
+  assignReviewer: (id, reviewerId, reviewIds) => api.post(`/hr/review-cycles/${id}/assign`, { reviewerId, reviewIds }),
+  closeReviewCycle: (id, open) => api.post(`/hr/review-cycles/${id}/close`, { open }),
+  vacancies: () => api.get("/hr/vacancies"),
+  vacancy: (id) => api.get(`/hr/vacancies/${id}`),
+  saveVacancy: (id, body) => (id ? api.put(`/hr/vacancies/${id}`, body) : api.post("/hr/vacancies", body)),
+  addCandidate: (id, body) => api.post(`/hr/vacancies/${id}/candidates`, body),
+  candidate: (id) => api.get(`/hr/candidates/${id}`),
+  moveCandidate: (id, body) => api.post(`/hr/candidates/${id}/move`, body),
+  hireCandidate: (id, body) => api.post(`/hr/candidates/${id}/hire`, body),
+  removeCandidate: (id) => api.delete(`/hr/candidates/${id}`),
 };
 
 // Stores, stock items, the stock ledger, transfers and assets.
@@ -157,4 +196,11 @@ export const inventoryApi = {
   assetsFromStock: (body) => api.post("/inventory/assets/from-stock", body),
   expenses: (filters) => api.get(`/inventory/reports/expenses${qs(filters)}`),
   reorderSuggestions: (days) => api.get(`/inventory/reports/reorder${qs({ days })}`),
+};
+
+// The page bKash sends a fee payer back to: no sign-in, the secret in the address is the key.
+export const feePaymentResult = async (secret) => {
+  const res = await fetch(`${process.env.NEXT_PUBLIC_CORE_API_URL || "http://localhost:4000/api/v1"}/public/finance/payment/${encodeURIComponent(secret)}`, { cache: "no-store" });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
+  return (await res.json()).data;
 };

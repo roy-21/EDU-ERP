@@ -1,7 +1,8 @@
+"use client";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
+import EarlyWarning from "@/components/erp/EarlyWarning";
 
+// Dropout risk is the early-warning list: one score, the same reasons, the same actions.
 export default function DropoutPredictionPage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.dropoutPrediction} />;
+  return <EarlyWarning />;
 }

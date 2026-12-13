@@ -6,6 +6,16 @@ import { code, date, fail, inTx, oneOf, text, whole } from "./academics.common";
 
 const STATUS = ["ACTIVE", "INACTIVE"] as const;
 const COURSE_TYPES = ["THEORY", "LAB", "PROJECT"] as const;
+const SHIFTS = ["", "MORNING", "DAY", "EVENING"] as const;
+
+// A place on the map, or none: both numbers or neither.
+const place = (body: any, current: any) => {
+  if (body?.lat === undefined && body?.lng === undefined && current) return { lat: current.lat, lng: current.lng };
+  const given = [body?.lat, body?.lng].map((value) => (value === undefined || value === null || value === "" ? null : Number(value)));
+  if ((given[0] === null) !== (given[1] === null)) fail(400, "Give both the latitude and the longitude, or neither.");
+  if (given[0] !== null && !(Math.abs(given[0]) <= 90 && Math.abs(given[1] as number) <= 180)) fail(400, "Latitude is from -90 to 90, and longitude from -180 to 180.");
+  return { lat: given[0], lng: given[1] };
+};
 
 // A referenced record must belong to the same institution.
 const owned = async (tx: PoolClient | typeof postgresService, table: string, institutionId: string, id: unknown, label: string) => {
@@ -28,18 +38,78 @@ type Entity = {
 };
 
 const ENTITIES: Record<string, Entity> = {
+  campuses: {
+    table: "inst_campuses",
+    label: "campus",
+    // A section counts where it is taught; without its own campus, where its department is.
+    list: `SELECT x.*,
+      (SELECT COUNT(*) FROM acad_departments d WHERE d.campus_id = x.id) AS departments,
+      (SELECT COUNT(*) FROM acad_sections s JOIN acad_programs p ON p.id = s.program_id JOIN acad_departments d ON d.id = p.department_id JOIN acad_sessions se ON se.id = s.session_id WHERE se.is_current AND COALESCE(s.campus_id, d.campus_id) = x.id) AS sections,
+      (SELECT COUNT(*) FROM acad_students st JOIN acad_programs p ON p.id = st.program_id JOIN acad_departments d ON d.id = p.department_id LEFT JOIN acad_sections s ON s.id = st.section_id WHERE st.status = 'ACTIVE' AND COALESCE(s.campus_id, d.campus_id) = x.id) AS students
+      FROM inst_campuses x WHERE x.institution_id = $1 ORDER BY x.is_main DESC, x.code`,
+    map: (row) => ({
+      id: row.id, code: row.code, name: row.name, address: row.address, lat: row.lat === null ? null : Number(row.lat), lng: row.lng === null ? null : Number(row.lng), phone: row.phone, inCharge: row.in_charge,
+      isMain: row.is_main, status: row.status, departments: Number(row.departments ?? 0), sections: Number(row.sections ?? 0), students: Number(row.students ?? 0),
+    }),
+    parse: async (tx, inst, body, current) => {
+      const { rows: [count] } = await tx.query("SELECT COUNT(*)::int AS n FROM inst_campuses WHERE institution_id = $1", [inst]);
+      // The first campus is the main one; choosing another moves the mark.
+      const isMain = body?.isMain === true || Boolean(current?.is_main) || count.n === 0;
+      const values = {
+        code: body?.code === undefined && current ? current.code : code(body?.code, "Campus code"),
+        name: body?.name === undefined && current ? current.name : text(body?.name, "Campus name", 150, true),
+        address: body?.address === undefined && current ? current.address : text(body?.address, "Address", 500),
+        ...place(body, current),
+        phone: body?.phone === undefined && current ? current.phone : text(body?.phone, "Phone", 30),
+        in_charge: body?.inCharge === undefined && current ? current.in_charge : text(body?.inCharge, "Person in charge", 150),
+        is_main: isMain,
+        status: oneOf(body?.status, "Status", STATUS, current?.status || "ACTIVE"),
+      };
+      if (isMain && values.status !== "ACTIVE") fail(409, "The main campus stays active. Make another campus the main one first.");
+      if (isMain) await tx.query("UPDATE inst_campuses SET is_main = FALSE WHERE institution_id = $1 AND is_main AND id <> $2", [inst, current?.id || ""]);
+      return values;
+    },
+    inUse: [
+      { sql: "SELECT 1 FROM acad_departments WHERE campus_id = $1 LIMIT 1", message: "Departments are at this campus." },
+      { sql: "SELECT 1 FROM acad_sections WHERE campus_id = $1 LIMIT 1", message: "Sections are taught at this campus." },
+      { sql: "SELECT 1 FROM inst_campuses x WHERE x.id = $1 AND x.is_main AND EXISTS (SELECT 1 FROM inst_campuses y WHERE y.institution_id = x.institution_id AND y.id <> x.id)", message: "This is the main campus. Make another one the main campus first." },
+    ],
+  },
+  faculties: {
+    table: "inst_faculties",
+    label: "faculty",
+    list: `SELECT f.*, t.full_name AS dean_name,
+      (SELECT COUNT(*) FROM acad_departments d WHERE d.faculty_id = f.id) AS departments,
+      (SELECT COUNT(*) FROM acad_programs p JOIN acad_departments d ON d.id = p.department_id WHERE d.faculty_id = f.id) AS programs,
+      (SELECT COUNT(*) FROM acad_teachers x JOIN acad_departments d ON d.id = x.department_id WHERE d.faculty_id = f.id AND x.status <> 'INACTIVE') AS teachers,
+      (SELECT COUNT(*) FROM acad_students st JOIN acad_programs p ON p.id = st.program_id JOIN acad_departments d ON d.id = p.department_id WHERE d.faculty_id = f.id AND st.status = 'ACTIVE') AS students
+      FROM inst_faculties f LEFT JOIN acad_teachers t ON t.id = f.dean_id WHERE f.institution_id = $1 ORDER BY f.code`,
+    map: (row) => ({
+      id: row.id, code: row.code, name: row.name, deanId: row.dean_id, deanName: row.dean_name || null, status: row.status,
+      departments: Number(row.departments ?? 0), programs: Number(row.programs ?? 0), teachers: Number(row.teachers ?? 0), students: Number(row.students ?? 0),
+    }),
+    parse: async (tx, inst, body, current) => ({
+      code: body?.code === undefined && current ? current.code : code(body?.code, "Faculty code"),
+      name: body?.name === undefined && current ? current.name : text(body?.name, "Faculty name", 150, true),
+      dean_id: body?.deanId === undefined && current ? current.dean_id : await optionalOwned(tx, "acad_teachers", inst, body?.deanId, "teacher"),
+      status: oneOf(body?.status, "Status", STATUS, current?.status || "ACTIVE"),
+    }),
+    inUse: [{ sql: "SELECT 1 FROM acad_departments WHERE faculty_id = $1 LIMIT 1", message: "Departments belong to this faculty. Move them first." }],
+  },
   departments: {
     table: "acad_departments",
     label: "department",
-    list: `SELECT d.*,
+    list: `SELECT d.*, f.name AS faculty_name, x.name AS campus_name,
       (SELECT COUNT(*) FROM acad_programs p WHERE p.department_id = d.id) AS programs,
       (SELECT COUNT(*) FROM acad_teachers t WHERE t.department_id = d.id AND t.status <> 'INACTIVE') AS teachers,
       (SELECT COUNT(*) FROM acad_students s JOIN acad_programs p ON p.id = s.program_id WHERE p.department_id = d.id AND s.status = 'ACTIVE') AS students
-      FROM acad_departments d WHERE d.institution_id = $1 ORDER BY d.code`,
-    map: (row) => ({ id: row.id, code: row.code, name: row.name, status: row.status, programs: Number(row.programs ?? 0), teachers: Number(row.teachers ?? 0), students: Number(row.students ?? 0) }),
-    parse: async (_tx, _inst, body, current) => ({
+      FROM acad_departments d LEFT JOIN inst_faculties f ON f.id = d.faculty_id LEFT JOIN inst_campuses x ON x.id = d.campus_id WHERE d.institution_id = $1 ORDER BY d.code`,
+    map: (row) => ({ id: row.id, code: row.code, name: row.name, facultyId: row.faculty_id, facultyName: row.faculty_name || null, campusId: row.campus_id, campusName: row.campus_name || null, status: row.status, programs: Number(row.programs ?? 0), teachers: Number(row.teachers ?? 0), students: Number(row.students ?? 0) }),
+    parse: async (tx, inst, body, current) => ({
       code: body?.code === undefined && current ? current.code : code(body?.code, "Department code"),
       name: body?.name === undefined && current ? current.name : text(body?.name, "Department name", 150, true),
+      faculty_id: body?.facultyId === undefined && current ? current.faculty_id : await optionalOwned(tx, "inst_faculties", inst, body?.facultyId, "faculty"),
+      campus_id: body?.campusId === undefined && current ? current.campus_id : await optionalOwned(tx, "inst_campuses", inst, body?.campusId, "campus"),
       status: oneOf(body?.status, "Status", STATUS, current?.status || "ACTIVE"),
     }),
     inUse: [
@@ -94,15 +164,15 @@ const ENTITIES: Record<string, Entity> = {
   sections: {
     table: "acad_sections",
     label: "section",
-    list: `SELECT s.*, p.code AS program_code, p.name AS program_name, p.term_label, se.name AS session_name, t.full_name AS class_teacher_name,
+    list: `SELECT s.*, p.code AS program_code, p.name AS program_name, p.term_label, se.name AS session_name, t.full_name AS class_teacher_name, x.name AS campus_name,
       (SELECT COUNT(*) FROM acad_students st WHERE st.section_id = s.id AND st.status = 'ACTIVE') AS students
       FROM acad_sections s JOIN acad_programs p ON p.id = s.program_id JOIN acad_sessions se ON se.id = s.session_id
-      LEFT JOIN acad_teachers t ON t.id = s.class_teacher_id
+      LEFT JOIN acad_teachers t ON t.id = s.class_teacher_id LEFT JOIN inst_campuses x ON x.id = s.campus_id
       WHERE s.institution_id = $1 ORDER BY se.starts_on DESC, p.code, s.term_no, s.name`,
     map: (row) => ({
       id: row.id, programId: row.program_id, programCode: row.program_code, programName: row.program_name, sessionId: row.session_id,
       sessionName: row.session_name, termNo: row.term_no, termLabel: row.term_label, name: row.name, capacity: row.capacity,
-      classTeacherId: row.class_teacher_id, classTeacherName: row.class_teacher_name, students: Number(row.students ?? 0),
+      classTeacherId: row.class_teacher_id, classTeacherName: row.class_teacher_name, campusId: row.campus_id, campusName: row.campus_name || null, shift: row.shift, students: Number(row.students ?? 0),
       label: `${row.program_code} ${row.term_label} ${row.term_no} (${row.name}), ${row.session_name}`,
     }),
     parse: async (tx, inst, body, current) => {
@@ -123,6 +193,8 @@ const ENTITIES: Record<string, Entity> = {
         name: body?.name === undefined && current ? current.name : text(body?.name, "Section name", 30, true),
         capacity,
         class_teacher_id: body?.classTeacherId === undefined && current ? current.class_teacher_id : await optionalOwned(tx, "acad_teachers", inst, body?.classTeacherId, "teacher"),
+        campus_id: body?.campusId === undefined && current ? current.campus_id : await optionalOwned(tx, "inst_campuses", inst, body?.campusId, "campus"),
+        shift: body?.shift === null ? "" : oneOf(body?.shift, "Shift", SHIFTS, current?.shift || ""),
       };
     },
     inUse: [
@@ -133,17 +205,25 @@ const ENTITIES: Record<string, Entity> = {
   courses: {
     table: "acad_courses",
     label: "course",
-    list: `SELECT c.*, d.code AS department_code FROM acad_courses c JOIN acad_departments d ON d.id = c.department_id
+    list: `SELECT c.*, d.code AS department_code, b.code AS prerequisite_code FROM acad_courses c JOIN acad_departments d ON d.id = c.department_id LEFT JOIN acad_courses b ON b.id = c.prerequisite_id
       WHERE c.institution_id = $1 ORDER BY c.code`,
-    map: (row) => ({ id: row.id, code: row.code, title: row.title, departmentId: row.department_id, departmentCode: row.department_code, credits: toMoney(row.credits), courseType: row.course_type, status: row.status }),
+    map: (row) => ({ id: row.id, code: row.code, title: row.title, departmentId: row.department_id, departmentCode: row.department_code, credits: toMoney(row.credits), courseType: row.course_type, prerequisiteId: row.prerequisite_id, prerequisiteCode: row.prerequisite_code || null, outcome: row.outcome, status: row.status }),
     parse: async (tx, inst, body, current) => {
       const credits = body?.credits === undefined && current ? toMoney(current.credits) : Number(body?.credits);
       if (!Number.isFinite(credits) || credits <= 0 || credits > 20 || Math.round(credits * 100) / 100 !== credits) fail(400, "Credits must be more than 0 and at most 20.");
+      const prerequisiteId = body?.prerequisiteId === undefined && current ? current.prerequisite_id : await optionalOwned(tx, "acad_courses", inst, body?.prerequisiteId, "course to pass first");
+      // Following the chain must not lead back to this course.
+      for (let at = prerequisiteId, steps = 0; current && at && steps < 50; steps += 1) {
+        if (at === current.id) fail(409, "These courses would each need the other to be passed first.");
+        at = (await tx.query("SELECT prerequisite_id FROM acad_courses WHERE id = $1", [at])).rows[0]?.prerequisite_id || null;
+      }
       return {
         code: body?.code === undefined && current ? current.code : code(body?.code, "Course code"),
         title: body?.title === undefined && current ? current.title : text(body?.title, "Course title", 200, true),
         department_id: body?.departmentId === undefined && current ? current.department_id : (await owned(tx, "acad_departments", inst, body?.departmentId, "department")).id,
         credits,
+        prerequisite_id: prerequisiteId,
+        outcome: body?.outcome === undefined && current ? current.outcome : text(body?.outcome, "What students learn", 2000),
         course_type: oneOf(body?.courseType, "Course type", COURSE_TYPES, current?.course_type || "THEORY"),
         status: oneOf(body?.status, "Status", STATUS, current?.status || "ACTIVE"),
       };

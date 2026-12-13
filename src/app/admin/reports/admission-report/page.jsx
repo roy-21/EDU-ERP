@@ -1,7 +1,5 @@
+import { ReportGroup } from "@/components/erp/ReportParts";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function AdmissionReportPage() {
-  return <ReportList config={reportPages.admissionReport} />;
+export default function Page() {
+  return <ReportGroup group="admission" title="Admission Reports" subtitle="Who came in, and when." />;
 }

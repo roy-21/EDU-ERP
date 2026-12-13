@@ -1,7 +1,5 @@
-
-import DocumentList from "../_components/DocumentList";
-import { documentPages } from "../_components/documentData";
+import DocumentDesk from "@/components/erp/DocumentDesk";
 
 export default function DepartmentFilesPage() {
-  return <DocumentList config={documentPages.departmentFiles} />;
+  return <DocumentDesk path="/admin/document/department-files" title="Department and office files" subtitle="Policies, minutes, syllabuses and reports." kinds={["DEPARTMENT", "OFFICE"]} />;
 }

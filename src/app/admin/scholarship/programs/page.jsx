@@ -1,491 +1,117 @@
-
 "use client";
+
 import { useState } from "react";
+import { structureApi } from "@/lib/academicsApi";
+import { scholarshipApi } from "@/lib/scholarshipApi";
+import { useMe } from "@/lib/useMe";
+import { todayLocal } from "@/components/erp/ExamParts";
+import { FEE_LABEL, KIND_LABEL, ScholarshipBadge, awardLabel, scholarshipCrumbs } from "@/components/erp/ScholarshipParts";
+import { DataTable, ErrorBanner, FormModal, NoAccess, SelectField, SystemShell, TextField, dangerButton, filterClass, friendlyError, inputClass, linkButton, money, primaryButton, useData } from "@/components/erp/ui";
 
-const initialPrograms = [
-  {
-    id: "SCH-001",
-    name: "Merit Excellence Scholarship",
-    type: "Merit",
-    sponsor: "Institution",
-    amount: 25000,
-    applicants: 145,
-    seats: 200,
-    status: "Active",
-    deadline: "2026-11-15",
-  },
-  {
-    id: "SCH-002",
-    name: "Need Based Financial Support",
-    type: "Need Based",
-    sponsor: "Institution",
-    amount: 15000,
-    applicants: 89,
-    seats: 150,
-    status: "Active",
-    deadline: "2026-11-20",
-  },
-  {
-    id: "SCH-003",
-    name: "Government Education Grant",
-    type: "Government",
-    sponsor: "Education Board",
-    amount: 20000,
-    applicants: 45,
-    seats: 300,
-    status: "Active",
-    deadline: "2026-12-01",
-  },
-  {
-    id: "SCH-004",
-    name: "NGO Education Support",
-    type: "NGO",
-    sponsor: "ABC Foundation",
-    amount: 30000,
-    applicants: 32,
-    seats: 100,
-    status: "Active",
-    deadline: "2026-12-10",
-  },
-  {
-    id: "SCH-005",
-    name: "Corporate Sponsor Scholarship",
-    type: "Sponsor",
-    sponsor: "XYZ Corporation",
-    amount: 50000,
-    applicants: 0,
-    seats: 50,
-    status: "Draft",
-    deadline: "2027-01-15",
-  },
-];
+const loadStudies = () => structureApi.list("programs");
+const kinds = Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label }));
 
-const emptyForm = {
-  name: "",
-  type: "Merit",
-  sponsor: "",
-  amount: "",
-  seats: "",
-  deadline: "",
-  description: "",
-  minGPA: "3.50",
-};
-
-export default function ScholarshipProgramsPage() {
-  const [programs, setPrograms] = useState(initialPrograms);
-  const [showForm, setShowForm] = useState(false);
-  const [selectedType, setSelectedType] = useState("All");
-  const [search, setSearch] = useState("");
-  const [form, setForm] = useState(emptyForm);
-
-  const filteredPrograms = programs.filter((program) => {
-    const matchesType =
-      selectedType === "All" || program.type === selectedType;
-
-    const matchesSearch =
-      program.name.toLowerCase().includes(search.toLowerCase()) ||
-      program.id.toLowerCase().includes(search.toLowerCase()) ||
-      program.sponsor.toLowerCase().includes(search.toLowerCase());
-
-    return matchesType && matchesSearch;
-  });
-
-  const handleCreate = (e) => {
-    e.preventDefault();
-
-    if (!form.name || !form.amount || !form.seats || !form.deadline) {
-      return;
-    }
-
-    const newProgram = {
-      id: `SCH-${String(programs.length + 1).padStart(3, "0")}`,
-      ...form,
-      amount: Number(form.amount),
-      applicants: 0,
-      seats: Number(form.seats),
-      status: "Draft",
-    };
-
-    setPrograms((prev) => [...prev, newProgram]);
-    setForm(emptyForm);
-    setShowForm(false);
-  };
-
-  const toggleStatus = (id) => {
-    setPrograms((prev) =>
-      prev.map((program) =>
-        program.id === id
-          ? {
-              ...program,
-              status: program.status === "Active" ? "Paused" : "Active",
-            }
-          : program
-      )
-    );
-  };
-
+function Ticks({ legend, hint, options, chosen, onChange }) {
   return (
-    <div className="p-6 min-h-[calc(100vh-4rem)] bg-slate-50">
-
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">
-            Scholarship Programs
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Create, configure and manage scholarship opportunities
-          </p>
-        </div>
-
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
-        >
-          + Create Program
-        </button>
+    <fieldset className="sm:col-span-2">
+      <legend className="text-sm font-medium text-slate-700">{legend}</legend>
+      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
+        {options.map(([id, label]) => <label key={id} className="flex items-center gap-1.5"><input type="checkbox" checked={chosen.includes(id)} onChange={(e) => onChange(e.target.checked ? [...chosen, id] : chosen.filter((item) => item !== id))} />{label}</label>)}
       </div>
+      <p className="mt-1 text-xs text-slate-500">{hint}</p>
+    </fieldset>
+  );
+}
 
-      {/* Create Form */}
-      {showForm && (
-        <form
-          onSubmit={handleCreate}
-          className="bg-white rounded-lg border border-slate-200 p-5 mb-6"
-        >
-          <h2 className="font-bold text-slate-700 mb-4">
-            Create New Scholarship
-          </h2>
+function ProgramForm({ item, copy, onClose, onSaved }) {
+  const { data: sponsors } = useData(scholarshipApi.sponsors);
+  const { data: studies } = useData(loadStudies);
+  const str = (value) => (value === null || value === undefined ? "" : String(value));
+  const [form, setForm] = useState({
+    name: item ? (copy ? `${item.name} (copy)` : item.name) : "", kind: item?.kind || "MERIT", sponsorId: item?.sponsorId || "", description: item?.description || "", awardType: item?.awardType || "PERCENT", awardValue: str(item?.awardValue), instalments: str(item?.instalments || 1), covers: item?.covers || [],
+    seats: str(item?.seats), opensOn: copy ? todayLocal() : item?.opensOn || todayLocal(), closesOn: copy ? "" : item?.closesOn || "", minCgpa: str(item?.minCgpa), minAttendance: str(item?.minAttendance), maxIncome: str(item?.maxIncome), studyIds: item?.studyIds || [], onlyOne: item?.onlyOne || false, status: copy ? "DRAFT" : item?.status || "DRAFT",
+  });
+  const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
+  const submit = async () => {
+    await scholarshipApi.saveProgram(copy ? null : item?.id, form);
+    onSaved(form.name);
+  };
+  return (
+    <FormModal title={item && !copy ? `Change ${item.name}` : "Offer a scholarship"} onSubmit={submit} onClose={onClose}>
+      <TextField id="sp-name" label="Name *" value={form.name} maxLength={150} onChange={set("name")} />
+      <SelectField id="sp-kind" label="Kind" value={form.kind} onChange={set("kind")} options={kinds} />
+      <SelectField id="sp-sponsor" label="Paid for by" value={form.sponsorId} onChange={set("sponsorId")} options={[{ value: "", label: "The institution itself" }, ...(sponsors || []).filter((s) => s.isActive || s.id === form.sponsorId).map((s) => ({ value: s.id, label: s.name }))]} />
+      <SelectField id="sp-status" label="State" value={form.status} onChange={set("status")} options={[{ value: "DRAFT", label: "Draft: only staff see it" }, { value: "OPEN", label: "Open to students" }, { value: "CLOSED", label: "Closed" }]} />
+      <SelectField id="sp-type" label="What it gives" value={form.awardType} onChange={set("awardType")} options={[{ value: "PERCENT", label: "Part of the fees (%)" }, { value: "AMOUNT", label: "One sum off the fees" }, { value: "PAYMENT", label: "Money to the student" }]} />
+      <TextField id="sp-value" label={form.awardType === "PERCENT" ? "Percent *" : form.awardType === "PAYMENT" ? "Amount of each payment (Tk) *" : "Amount (Tk) *"} type="number" min="1" max={form.awardType === "PERCENT" ? "100" : undefined} value={form.awardValue} onChange={set("awardValue")} />
+      {form.awardType === "PAYMENT" && <TextField id="sp-inst" label="Monthly payments (1 to 24)" type="number" min="1" max="24" value={form.instalments} onChange={set("instalments")} />}
+      {form.awardType !== "PAYMENT" && <Ticks legend="Fees it covers" hint="None ticked: every fee." options={Object.entries(FEE_LABEL)} chosen={form.covers} onChange={set("covers")} />}
+      <TextField id="sp-seats" label="Places (empty: no limit)" type="number" min="1" value={form.seats} onChange={set("seats")} />
+      <TextField id="sp-open" label="Opens on" type="date" value={form.opensOn} onChange={set("opensOn")} />
+      <TextField id="sp-close" label="Last day to apply (empty: no end)" type="date" min={form.opensOn} value={form.closesOn} onChange={set("closesOn")} />
+      <TextField id="sp-cgpa" label="Lowest CGPA (empty: not asked)" type="number" min="0" step="0.01" value={form.minCgpa} onChange={set("minCgpa")} />
+      <TextField id="sp-att" label="Lowest attendance % (empty: not asked)" type="number" min="1" max="100" value={form.minAttendance} onChange={set("minAttendance")} />
+      <TextField id="sp-income" label="Highest family income a month, Tk (empty: not asked)" type="number" min="0" value={form.maxIncome} onChange={set("maxIncome")} />
+      <Ticks legend="Programs it is for" hint="None ticked: every program." options={(studies || []).map((s) => [s.id, s.name])} chosen={form.studyIds} onChange={set("studyIds")} />
+      <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2"><input type="checkbox" checked={form.onlyOne} onChange={(e) => set("onlyOne")(e.target.checked)} /> Cannot be held together with another scholarship</label>
+      <label className="block text-sm font-medium text-slate-700 sm:col-span-2">What students should know
+        <textarea id="sp-desc" rows={3} maxLength={2000} value={form.description} onChange={(e) => set("description")(e.target.value)} className={inputClass} />
+      </label>
+      <p className="text-xs text-slate-500 sm:col-span-2">The rules stop an application that clearly does not fit. Who gets the scholarship is always decided by people.</p>
+    </FormModal>
+  );
+}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Scholarship Name *
-              </label>
-              <input
-                required
-                value={form.name}
-                onChange={(e) =>
-                  setForm({ ...form, name: e.target.value })
-                }
-                placeholder="Enter scholarship name"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Scholarship Type
-              </label>
-              <select
-                value={form.type}
-                onChange={(e) =>
-                  setForm({ ...form, type: e.target.value })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {["Merit", "Need Based", "Government", "NGO", "Sponsor"].map(
-                  (type) => (
-                    <option key={type}>{type}</option>
-                  )
-                )}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Sponsor / Organization
-              </label>
-              <input
-                value={form.sponsor}
-                onChange={(e) =>
-                  setForm({ ...form, sponsor: e.target.value })
-                }
-                placeholder="Sponsor name"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Scholarship Amount (BDT) *
-              </label>
-              <input
-                required
-                type="number"
-                min="1"
-                value={form.amount}
-                onChange={(e) =>
-                  setForm({ ...form, amount: e.target.value })
-                }
-                placeholder="25000"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Available Seats *
-              </label>
-              <input
-                required
-                type="number"
-                min="1"
-                value={form.seats}
-                onChange={(e) =>
-                  setForm({ ...form, seats: e.target.value })
-                }
-                placeholder="100"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Application Deadline *
-              </label>
-              <input
-                required
-                type="date"
-                value={form.deadline}
-                onChange={(e) =>
-                  setForm({ ...form, deadline: e.target.value })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Minimum GPA
-              </label>
-              <input
-                type="number"
-                min="0"
-                max="5"
-                step="0.01"
-                value={form.minGPA}
-                onChange={(e) =>
-                  setForm({ ...form, minGPA: e.target.value })
-                }
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-slate-500 mb-1">
-                Description
-              </label>
-              <input
-                value={form.description}
-                onChange={(e) =>
-                  setForm({ ...form, description: e.target.value })
-                }
-                placeholder="Scholarship description"
-                className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2 mt-4">
-            <button
-              type="button"
-              onClick={() => setShowForm(false)}
-              className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm"
-            >
-              Cancel
-            </button>
-
-            <button
-              type="submit"
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-sm font-medium"
-            >
-              Create Scholarship
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Statistics */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {[
-          {
-            label: "Total Programs",
-            value: programs.length,
-            color: "bg-blue-50 border-blue-200 text-blue-700",
-          },
-          {
-            label: "Active Programs",
-            value: programs.filter((p) => p.status === "Active").length,
-            color: "bg-green-50 border-green-200 text-green-700",
-          },
-          {
-            label: "Total Applicants",
-            value: programs.reduce((sum, p) => sum + p.applicants, 0),
-            color: "bg-purple-50 border-purple-200 text-purple-700",
-          },
-          {
-            label: "Available Seats",
-            value: programs.reduce(
-              (sum, p) => sum + Math.max(p.seats - p.applicants, 0),
-              0
-            ),
-            color: "bg-orange-50 border-orange-200 text-orange-700",
-          },
-        ].map((stat, i) => (
-          <div key={i} className={`p-4 rounded-lg border ${stat.color}`}>
-            <p className="text-xs font-medium opacity-80">{stat.label}</p>
-            <p className="text-2xl font-bold mt-1">{stat.value}</p>
-          </div>
-        ))}
-      </div>
-
-      {/* Search & Filter */}
-      <div className="bg-white rounded-lg border border-slate-200 p-4 mb-4">
-        <div className="flex flex-col md:flex-row gap-3 justify-between">
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search scholarship, ID or sponsor..."
-            className="w-full md:max-w-sm px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-          />
-
-          <div className="flex flex-wrap gap-2">
-            {["All", "Merit", "Need Based", "Government", "NGO", "Sponsor"].map(
-              (type) => (
-                <button
-                  key={type}
-                  onClick={() => setSelectedType(type)}
-                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                    selectedType === type
-                      ? "bg-blue-600 text-white"
-                      : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-50"
-                  }`}
-                >
-                  {type}
-                </button>
-              )
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Programs Table */}
-      <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
-          <h2 className="font-bold text-slate-700">
-            All Scholarship Programs
-          </h2>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="bg-slate-50">
-                {[
-                  "Program",
-                  "Type",
-                  "Sponsor",
-                  "Amount",
-                  "Applicants",
-                  "Deadline",
-                  "Status",
-                  "Action",
-                ].map((heading) => (
-                  <th
-                    key={heading}
-                    className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap"
-                  >
-                    {heading}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-100">
-              {filteredPrograms.map((program) => (
-                <tr key={program.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3">
-                    <p className="text-sm font-medium text-slate-800">
-                      {program.name}
-                    </p>
-                    <p className="text-xs text-slate-400">{program.id}</p>
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <span className="px-2 py-1 rounded-full bg-purple-50 text-purple-700 text-xs font-medium">
-                      {program.type}
-                    </span>
-                  </td>
-
-                  <td className="px-4 py-3 text-sm text-slate-600">
-                    {program.sponsor || "—"}
-                  </td>
-
-                  <td className="px-4 py-3 text-sm font-semibold text-slate-700 whitespace-nowrap">
-                    ৳{program.amount.toLocaleString("en-BD")}
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <p className="text-sm font-medium text-slate-700">
-                      {program.applicants}/{program.seats}
-                    </p>
-                    <div className="w-24 bg-slate-200 rounded-full h-1.5 mt-1">
-                      <div
-                        className="bg-blue-500 h-1.5 rounded-full"
-                        style={{
-                          width: `${Math.min(
-                            (program.applicants / program.seats) * 100,
-                            100
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </td>
-
-                  <td className="px-4 py-3 text-sm text-slate-600 whitespace-nowrap">
-                    {program.deadline}
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <span
-                      className={`px-2 py-1 rounded-full text-xs font-medium ${
-                        program.status === "Active"
-                          ? "bg-green-100 text-green-700"
-                          : program.status === "Paused"
-                          ? "bg-orange-100 text-orange-700"
-                          : "bg-slate-100 text-slate-600"
-                      }`}
-                    >
-                      {program.status}
-                    </span>
-                  </td>
-
-                  <td className="px-4 py-3">
-                    <button
-                      onClick={() => toggleStatus(program.id)}
-                      className="text-xs text-blue-600 hover:text-blue-700 font-medium whitespace-nowrap"
-                    >
-                      {program.status === "Active" ? "Pause" : "Activate"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-
-              {filteredPrograms.length === 0 && (
-                <tr>
-                  <td
-                    colSpan="8"
-                    className="text-center py-10 text-sm text-slate-400"
-                  >
-                    No scholarship programs found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+export default function ProgramsPage() {
+  const { can, isReady } = useMe();
+  const { data, error, isLoading, reload } = useData(scholarshipApi.programs);
+  const [filter, setFilter] = useState("");
+  const [modal, setModal] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [problem, setProblem] = useState("");
+  if (isReady && !can("scholarship.read")) return <NoAccess />;
+  const shown = (data || []).filter((item) => !filter || item.state === filter || item.kind === filter);
+  const remove = async (item) => {
+    if (!window.confirm(`Delete ${item.name}?`)) return;
+    setProblem("");
+    try {
+      await scholarshipApi.deleteProgram(item.id);
+      setNotice(`${item.name} deleted.`);
+      reload();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    }
+  };
+  const rulesOf = (item) => [item.minCgpa !== null && `CGPA ${item.minCgpa}+`, item.minAttendance && `attendance ${item.minAttendance}%+`, item.maxIncome !== null && `income up to ${money(item.maxIncome)}`, item.studyIds.length > 0 && `${item.studyIds.length} program(s)`].filter(Boolean).join(", ");
+  return (
+    <SystemShell title="Scholarships offered" subtitle="What each one gives, its places, and its rules." crumbs={scholarshipCrumbs} actions={can("scholarship.create") && <button onClick={() => setModal({})} className={primaryButton}>Offer a scholarship</button>}>
+      <ErrorBanner message={error || problem} />
+      {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <select aria-label="Show" value={filter} onChange={(e) => setFilter(e.target.value)} className={filterClass}>
+        <option value="">All</option>
+        <optgroup label="State"><option value="OPEN">Open</option><option value="SOON">Opens later</option><option value="DRAFT">Draft</option><option value="CLOSED">Closed</option></optgroup>
+        <optgroup label="Kind">{kinds.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</optgroup>
+      </select>
+      <section className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["Scholarship", "Gives", "Places", "Apply until", "Rules", "State", "Actions"]} isLoading={isLoading} hasRows={shown.length > 0} emptyMessage="No scholarship here yet." minWidth="min-w-[980px]">
+          {shown.map((item) => (
+            <tr key={item.id} className="border-b border-slate-100 align-top">
+              <td className="px-4 py-3"><p className="font-medium text-slate-800">{item.name}</p><p className="text-xs text-slate-500">{KIND_LABEL[item.kind]}, {item.sponsorName || "the institution"}</p></td>
+              <td className="px-4 py-3 text-slate-700">{awardLabel(item)}</td>
+              <td className="px-4 py-3 text-slate-700">{item.given}{item.seats ? ` of ${item.seats}` : " given"}<span className="block text-xs text-slate-500">{item.applications} application(s)</span></td>
+              <td className="whitespace-nowrap px-4 py-3 text-slate-700">{item.closesOn || "No end"}</td>
+              <td className="px-4 py-3 text-slate-700">{rulesOf(item) || "None"}</td>
+              <td className="px-4 py-3"><ScholarshipBadge status={item.state} /></td>
+              <td className="px-4 py-3"><span className="flex flex-wrap gap-3">
+                {can("scholarship.update") && <button onClick={() => setModal({ item })} aria-label={`Change ${item.name}`} className={linkButton}>Change</button>}
+                {can("scholarship.create") && <button onClick={() => setModal({ item, copy: true })} aria-label={`Copy ${item.name}`} className={linkButton}>Copy</button>}
+                {can("scholarship.delete") && !item.given && !item.applications && <button onClick={() => remove(item)} aria-label={`Delete ${item.name}`} className={dangerButton}>Delete</button>}
+              </span></td>
+            </tr>
+          ))}
+        </DataTable>
+      </section>
+      {modal && <ProgramForm {...modal} onClose={() => setModal(null)} onSaved={(name) => { setModal(null); setNotice(`${name} saved.`); reload(); }} />}
+    </SystemShell>
   );
 }

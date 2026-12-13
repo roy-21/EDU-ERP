@@ -50,7 +50,7 @@ export default function GradingConfigPage() {
   const [saving, setSaving] = useState(false);
   const [notification, setNotification] = useState(null);
 
-  // Load existing configuration from Core ERP Backend
+  // Load existing configuration from the CERIMS server
   useEffect(() => {
     const loadConfig = async () => {
       try {

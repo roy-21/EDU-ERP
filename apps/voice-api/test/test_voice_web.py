@@ -108,3 +108,16 @@ def test_without_a_database_calls_are_refused_clearly(monkeypatch):
 ])
 def test_numbers_are_read_as_words(text, language, spoken):
     assert numbers.speakable(text, language) == spoken
+
+
+def test_bangla_transcripts_are_cleaned():
+    from app.voice.speech import BN_PROMPT, clean_transcript
+
+    # U+09B5 is what Whisper writes for a "w/v" sound; it is not a Bangla letter.
+    assert clean_transcript("শকালের খা঵ার কোথায় পা঵া  যায়?", "bn") == "শকালের খাবার কোথায় পাবা যায়?"
+    assert clean_transcript("টিউ�শন ফি", "bn") == "টিউশন ফি"
+    # The prompt read back on silence is no question; a question that is one of its sentences is.
+    assert clean_transcript("প্রশ্ন:", "bn") == ""
+    assert clean_transcript(BN_PROMPT, "bn") == ""
+    assert clean_transcript("টিউশন ফি কত টাকা?", "bn") == "টিউশন ফি কত টাকা?"
+    assert clean_transcript("Question:", "en") == ""

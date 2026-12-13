@@ -4,6 +4,8 @@ import { postgresService } from "../../database/postgres";
 import { daysBetween, daysInMonth, newId, toIso, toMoney } from "../hostel/hostel.common";
 import { Actor, audit } from "../identity/identity.service";
 import { amount, code, date, email, fail, inTx, oneOf, phone, text, todayBd, whole } from "../academics/academics.common";
+import { absentDays } from "./hr-attendance.service";
+import { applicationsService, createApplication, registerApplicationType } from "../applications/applications.service";
 
 type PersonType = "TEACHER" | "STAFF";
 const PERSON_TYPES = ["TEACHER", "STAFF"] as const;
@@ -12,7 +14,7 @@ const round = (value: number) => Math.round(value * 100) / 100;
 
 // ---- Employees: teachers and staff together ----------------------------------------
 
-const EMPLOYEES = `
+export const EMPLOYEES = `
   SELECT 'TEACHER' AS person_type, t.id, t.institution_id, t.employee_no, t.full_name, t.email, t.phone, COALESCE(d.name, '') AS department,
     t.designation, t.joined_on, t.status
   FROM acad_teachers t LEFT JOIN acad_departments d ON d.id = t.department_id
@@ -57,7 +59,7 @@ const employeeFromRow = (row: any) => ({
   salary: salaryFromRow(row),
 });
 
-const findPerson = async (db: PoolClient | typeof postgresService, institutionId: string, type: string, id: string) => {
+export const findPerson = async (db: PoolClient | typeof postgresService, institutionId: string, type: string, id: string) => {
   const { rows } = await db.query(
     `SELECT e.*, ${SALARY_COLS} FROM (${EMPLOYEES}) e
      LEFT JOIN hr_salaries s ON s.institution_id = e.institution_id AND s.person_type = e.person_type AND s.person_id = e.id
@@ -138,10 +140,12 @@ export const employeesService = {
       if (!rows[0]) fail(404, "Staff member not found.");
       const used = await tx.query(
         `SELECT 1 FROM hr_payslips WHERE person_type = 'STAFF' AND person_id = $1
-         UNION ALL SELECT 1 FROM hr_leave_requests WHERE person_type = 'STAFF' AND person_id = $1 LIMIT 1`,
+         UNION ALL SELECT 1 FROM hr_leave_requests WHERE person_type = 'STAFF' AND person_id = $1
+         UNION ALL SELECT 1 FROM hr_attendance WHERE person_type = 'STAFF' AND person_id = $1
+         UNION ALL SELECT 1 FROM hr_career_changes WHERE person_type = 'STAFF' AND person_id = $1 LIMIT 1`,
         [id]
       );
-      if (used.rows[0]) fail(409, "This person has payroll or leave history. Mark them inactive instead.");
+      if (used.rows[0]) fail(409, "This person has payroll, leave, attendance or promotion history. Mark them inactive instead.");
       await tx.query("DELETE FROM hr_salaries WHERE institution_id = $1 AND person_type = 'STAFF' AND person_id = $2", [actor.institutionId, id]);
       await tx.query("DELETE FROM hr_staff WHERE id = $1", [id]);
       await audit(tx, actor, "hr.staff.delete", "staff", id, `Deleted staff ${rows[0].employee_no}.`);
@@ -188,9 +192,41 @@ const leaveFromRow = (row: any) => ({
   decidedAt: toIso(row.decided_at),
   decisionNote: row.decision_note,
   createdAt: toIso(row.created_at),
+  application: row.application_id ? { id: row.application_id, referenceNo: row.reference_no, status: row.application_status, currentStep: row.current_step || "" } : null,
 });
 
-const LEAVE_SELECT = `SELECT r.*, t.name AS leave_type, t.is_paid FROM hr_leave_requests r JOIN hr_leave_types t ON t.id = r.leave_type_id`;
+const LEAVE_SELECT = `SELECT r.*, t.name AS leave_type, t.is_paid, a.reference_no, a.status AS application_status,
+    (SELECT s.label FROM app_steps s WHERE s.application_id = a.id AND s.status = 'PENDING' LIMIT 1) AS current_step
+  FROM hr_leave_requests r JOIN hr_leave_types t ON t.id = r.leave_type_id LEFT JOIN app_applications a ON a.id = r.application_id`;
+
+// Carries out HR's decision on a leave request (from HR, or as the last step of its application).
+const decideLeaveTx = async (tx: PoolClient, actor: Actor, row: any, decision: "APPROVED" | "REJECTED", note: string) => {
+  if (row.status !== "PENDING") fail(409, "This request is already decided.");
+  await tx.query("UPDATE hr_leave_requests SET status = $2, decided_by = $3, decided_at = NOW(), decision_note = $4 WHERE id = $1", [row.id, decision, actor.email, note]);
+  await audit(tx, actor, `hr.leave.${decision.toLowerCase()}`, "leave", row.id, `${decision === "APPROVED" ? "Approved" : "Rejected"} ${row.days} days for ${row.employee_no}.`);
+};
+
+// Staff and teacher leave is an application: it gets a reference number and goes through the
+// institution's signature flow; HR (hr.approve) takes the decision at the end.
+registerApplicationType("HR_LEAVE", {
+  group: "LEAVE",
+  facts: [
+    { key: "days", label: "Days", type: "number" }, { key: "employeeType", label: "Employee type", type: "choice", options: ["Teacher", "Staff"] },
+    { key: "paid", label: "Paid leave", type: "choice", options: ["Yes", "No"] }, { key: "leaveType", label: "Leave type", type: "text" },
+  ],
+  label: "Staff / teacher leave",
+  decisionPermission: "hr.approve",
+  decisionLabel: "HR decision",
+  async onDecide(tx, actor, _name, application, decision, body) {
+    const row = (await tx.query("SELECT * FROM hr_leave_requests WHERE id = $1 FOR UPDATE", [application.source_id])).rows[0];
+    if (!row) fail(404, "The leave request of this application no longer exists.");
+    await decideLeaveTx(tx, actor, row, decision === "APPROVE" ? "APPROVED" : "REJECTED", text(body?.note, "Note", 500, decision === "REJECT"));
+  },
+  async onCancel(tx, application) {
+    const row = (await tx.query("SELECT * FROM hr_leave_requests WHERE id = $1 FOR UPDATE", [application.source_id])).rows[0];
+    if (row?.status === "PENDING") await tx.query("UPDATE hr_leave_requests SET status = 'CANCELLED', decided_at = NOW() WHERE id = $1", [row.id]);
+  },
+});
 
 export const leaveService = {
   async types(institutionId: string) {
@@ -292,7 +328,24 @@ export const leaveService = {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [leaveId, actor.institutionId, type, personId, person.employee_no, person.full_name, leaveType.id, fromDate, toDate, days, reason, actor.email]
       );
-      await audit(tx, actor, "hr.leave.apply", "leave", leaveId, `${person.employee_no} asked for ${days} days of ${leaveType.name} from ${fromDate}.`);
+      // The applicant is the employee's own account when there is one (HR may be recording it for them).
+      const account = (await tx.query(
+        "SELECT id, full_name FROM erp_users WHERE institution_id = $1 AND linked_type = $2 AND LOWER(linked_id) = LOWER($3) AND status = 'ACTIVE' LIMIT 1",
+        [actor.institutionId, type, person.employee_no])).rows[0];
+      const application = await createApplication(tx, {
+        institutionId: actor.institutionId, type: "HR_LEAVE", title: `${leaveType.name}: ${days} day${days === 1 ? "" : "s"}`,
+        applicantUserId: account?.id || `employee:${type}:${personId}`, applicantName: account?.full_name || person.full_name,
+        summary: `${person.full_name} (${person.employee_no}) asks for ${days} days of ${leaveType.name} from ${fromDate} to ${toDate}: ${reason}`,
+        details: [
+          ["Employee", `${person.full_name} (${person.employee_no})`], ["Employee type", type === "TEACHER" ? "Teacher" : "Staff"],
+          ["Leave type", `${leaveType.name} (${leaveType.is_paid ? "paid" : "unpaid"})`], ["From", fromDate], ["To", toDate], ["Days", String(days)], ["Reason", reason],
+          ...(account ? [] : [["Recorded by", actor.email] as [string, string]]),
+        ],
+        sourceModule: "hr", sourceId: leaveId,
+        facts: { days, employeeType: type === "TEACHER" ? "Teacher" : "Staff", paid: leaveType.is_paid ? "Yes" : "No", leaveType: leaveType.name },
+      });
+      await tx.query("UPDATE hr_leave_requests SET application_id = $2 WHERE id = $1", [leaveId, application.id]);
+      await audit(tx, actor, "hr.leave.apply", "leave", leaveId, `${person.employee_no} asked for ${days} days of ${leaveType.name} from ${fromDate} (${application.referenceNo}).`);
       return leaveId;
     });
     return this.get(actor.institutionId, id);
@@ -304,15 +357,19 @@ export const leaveService = {
     return leaveFromRow(rows[0]);
   },
 
+  // With an application, the decision is its last step: it opens only after every signature.
   async decide(actor: Actor, id: string, body: any) {
     const decision = oneOf(body?.decision, "Decision", ["APPROVED", "REJECTED"] as const);
     const note = text(body?.note, "Note", 500, decision === "REJECTED");
+    const linked = (await postgresService.query("SELECT application_id FROM hr_leave_requests WHERE institution_id = $1 AND id = $2", [actor.institutionId, id])).rows[0];
+    if (!linked) fail(404, "Leave request not found.");
+    if (linked.application_id) {
+      await applicationsService.decide(actor, linked.application_id, { decision: decision === "APPROVED" ? "APPROVE" : "REJECT", note });
+      return this.get(actor.institutionId, id);
+    }
     await inTx(async (tx) => {
       const { rows } = await tx.query("SELECT * FROM hr_leave_requests WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id]);
-      if (!rows[0]) fail(404, "Leave request not found.");
-      if (rows[0].status !== "PENDING") fail(409, "This request is already decided.");
-      await tx.query("UPDATE hr_leave_requests SET status = $2, decided_by = $3, decided_at = NOW(), decision_note = $4 WHERE id = $1", [id, decision, actor.email, note]);
-      await audit(tx, actor, `hr.leave.${decision.toLowerCase()}`, "leave", id, `${decision === "APPROVED" ? "Approved" : "Rejected"} ${rows[0].days} days for ${rows[0].employee_no}.`);
+      await decideLeaveTx(tx, actor, rows[0], decision, note);
     });
     return this.get(actor.institutionId, id);
   },
@@ -328,6 +385,7 @@ export const leaveService = {
       if (leave.status === "PENDING" || (isHr && leave.status === "APPROVED" && leave.from_date > todayBd())) {
         await tx.query("UPDATE hr_leave_requests SET status = 'CANCELLED', decided_by = $2, decided_at = NOW() WHERE id = $1", [id, actor.email]);
         await audit(tx, actor, "hr.leave.cancel", "leave", id, `Cancelled leave of ${leave.employee_no} from ${leave.from_date}.`);
+        await applicationsService.closeFromSource(tx, "hr", id, actor.email, mine ? "Withdrawn by the employee." : "Cancelled by HR.");
         return;
       }
       fail(409, "Only pending requests, or approved leave that has not started, can be cancelled.");
@@ -370,11 +428,13 @@ const payslipFromRow = (row: any) => ({
   deductions: toMoney(row.deductions),
   unpaidLeaveDays: Number(row.unpaid_leave_days),
   leaveDeduction: toMoney(row.leave_deduction),
+  absentDays: Number(row.absent_days || 0),
+  absenceDeduction: toMoney(row.absence_deduction || 0),
   netPay: toMoney(row.net_pay),
 });
 
 const RUN_SELECT = `SELECT r.*, COUNT(p.id) AS employees, COALESCE(SUM(p.basic + p.allowances), 0) AS gross,
-    COALESCE(SUM(p.deductions + p.leave_deduction), 0) AS deductions, COALESCE(SUM(p.net_pay), 0) AS net_pay
+    COALESCE(SUM(p.deductions + p.leave_deduction + p.absence_deduction), 0) AS deductions, COALESCE(SUM(p.net_pay), 0) AS net_pay
   FROM hr_payroll_runs r LEFT JOIN hr_payslips p ON p.run_id = r.id`;
 
 const monthInput = (value: unknown) => {
@@ -419,17 +479,20 @@ export const payrollService = {
          GROUP BY r.person_type, r.person_id`,
         [actor.institutionId, month, monthEnd]
       )).rows;
+      const absent = await absentDays(tx, actor.institutionId, month, monthEnd);
       const monthDays = daysInMonth(month);
       for (const person of people) {
         const salary = salaryFromRow(person)!;
         const leaveDays = Number(unpaid.find((row: any) => row.person_type === person.person_type && row.person_id === person.id)?.days || 0);
         const leaveDeduction = round((salary.basic as number) / monthDays * leaveDays);
-        const net = Math.max(0, round(salary.net - leaveDeduction));
+        const absentCount = absent.get(`${person.person_type}:${person.id}`) || 0;
+        const absenceDeduction = round((salary.basic as number) / monthDays * absentCount);
+        const net = Math.max(0, round(salary.net - leaveDeduction - absenceDeduction));
         await tx.query(
-          `INSERT INTO hr_payslips (id, run_id, person_type, person_id, employee_no, full_name, designation, bank_account, basic, allowances, deductions, unpaid_leave_days, leave_deduction, net_pay)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+          `INSERT INTO hr_payslips (id, run_id, person_type, person_id, employee_no, full_name, designation, bank_account, basic, allowances, deductions, unpaid_leave_days, leave_deduction, net_pay, absent_days, absence_deduction)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
           [newId(), runId, person.person_type, person.id, person.employee_no, person.full_name, person.designation || "", salary.bankAccount,
-            salary.basic, salary.allowances, salary.deductions, leaveDays, leaveDeduction, net]
+            salary.basic, salary.allowances, salary.deductions, leaveDays, leaveDeduction, net, absentCount, absenceDeduction]
         );
       }
       await audit(tx, actor, "hr.payroll.generate", "payroll", runId, `Built payroll for ${month.slice(0, 7)}: ${people.length} payslips.`);

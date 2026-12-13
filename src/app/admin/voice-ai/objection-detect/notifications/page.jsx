@@ -1,6 +1,5 @@
+import { redirect } from "next/navigation";
 
-import VoiceAIWorkspace from "../../_components/VoiceAIWorkspace";
-
-export default function ComplaintNotificationsPage() {
-  return <VoiceAIWorkspace pageKey="complaintNotifications" />;
+export default function Page() {
+  redirect("/admin/notification");
 }

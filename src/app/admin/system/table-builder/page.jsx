@@ -51,20 +51,22 @@ export default function TableBuilderPage() {
   const [notification, setNotification] = useState(null);
   const [activeTab, setActiveTab] = useState("builder"); // 'builder' or 'preview'
 
-  // Fetch saved dynamic tables on mount
-  useEffect(() => {
-    fetchTables();
-  }, []);
+  const tablesFrom = (res) => (Array.isArray(res) ? res : res?.data || []);
 
   const fetchTables = async () => {
     try {
-      const res = await systemService.getTables();
-      const list = Array.isArray(res) ? res : res?.data || [];
-      setSavedTables(list);
+      setSavedTables(tablesFrom(await systemService.getTables()));
     } catch (err) {
       console.error("Failed to fetch tables", err);
     }
   };
+
+  // Fetch saved dynamic tables on mount
+  useEffect(() => {
+    systemService.getTables()
+      .then((res) => setSavedTables(tablesFrom(res)))
+      .catch((err) => console.error("Failed to fetch tables", err));
+  }, []);
 
   // টেবিলের নাম থেকে অটোমেটিক স্লাগ জেনারেট করা
   const handleTableNameChange = (e) => {
@@ -300,7 +302,7 @@ export default function TableBuilderPage() {
 
           {columns.length === 0 && (
             <div className="text-center py-16 bg-white border-2 border-dashed border-slate-200 rounded-xl">
-              <p className="text-slate-400 text-sm">No columns defined yet. Click "Add Column" above to start building.</p>
+              <p className="text-slate-400 text-sm">No columns defined yet. Click &quot;Add Column&quot; above to start building.</p>
             </div>
           )}
         </>
@@ -360,7 +362,7 @@ export default function TableBuilderPage() {
             <div className="p-5 border-b border-slate-200 flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-800">Dynamic Tables Repository</h3>
-                <p className="text-xs text-slate-500">Registered schemas in Core ERP Backend</p>
+                <p className="text-xs text-slate-500">Registered schemas in the CERIMS server</p>
               </div>
               <button onClick={() => setShowSavedModal(false)} className="text-slate-400 hover:text-slate-700 text-lg font-bold">✕</button>
             </div>

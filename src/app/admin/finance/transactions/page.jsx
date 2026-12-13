@@ -5,7 +5,7 @@ import { financeApi } from "@/lib/operationsApi";
 import { useMe } from "@/lib/useMe";
 import QuickForm, { label } from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, NoAccess, SystemShell, dangerButton, filterClass, linkButton, money, secondaryButton, useData } from "@/components/erp/ui";
-import { METHODS, StateBadge, printReceipt } from "../_components/financeViews";
+import { METHODS, StateBadge, gateHint, mayDo, outcome, printReceipt } from "../_components/financeViews";
 
 const csvCell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
 
@@ -15,6 +15,7 @@ export default function TransactionsPage() {
   const [applied, setApplied] = useState(filters);
   const load = useCallback(() => financeApi.payments(applied), [applied]);
   const { data, error, isLoading, reload } = useData(load);
+  const { data: gates } = useData(financeApi.approvalSettings);
   const [reversing, setReversing] = useState(null);
   const [notice, setNotice] = useState("");
 
@@ -67,7 +68,7 @@ export default function TransactionsPage() {
               <td className="px-4 py-3">
                 <div className="flex gap-3">
                   <button onClick={() => printReceipt(row)} className={linkButton} aria-label={`Receipt ${row.receiptNumber}`}>Receipt</button>
-                  {row.status === "CONFIRMED" && can("finance.approve") && <button onClick={() => setReversing(row)} className={dangerButton} aria-label={`Reverse ${row.receiptNumber}`}>Reverse</button>}
+                  {row.status === "CONFIRMED" && mayDo(can, gates?.reversal, "finance.approve") && <button onClick={() => setReversing(row)} className={dangerButton} aria-label={`Reverse ${row.receiptNumber}`}>Reverse</button>}
                 </div>
               </td>
             </tr>
@@ -76,8 +77,8 @@ export default function TransactionsPage() {
       </section>
       {reversing && (
         <QuickForm title={`Reverse ${reversing.receiptNumber} (${money(reversing.amount)})`} submitLabel="Reverse Payment" onClose={() => setReversing(null)}
-          fields={[{ name: "reason", label: "Reason * (kept in the audit log)", wide: true }]}
-          onSubmit={async (body) => { await financeApi.reverse(reversing.id, body.reason); setReversing(null); setNotice("Payment reversed. The invoice is open again."); reload(); }} />
+          fields={[{ name: "reason", label: "Reason * (kept in the audit log)", wide: true, hint: gateHint(gates?.reversal) }]}
+          onSubmit={async (body) => { const result = await financeApi.reverse(reversing.id, body.reason); setReversing(null); setNotice(outcome(result, "Payment reversed. The invoice is open again.")); reload(); }} />
       )}
     </SystemShell>
   );

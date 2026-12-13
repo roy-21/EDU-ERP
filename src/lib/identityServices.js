@@ -64,6 +64,7 @@ export const featuresApi = {
 
 export const tenancyApi = {
   plans: () => api.get("/public/plans"),
+  types: () => api.get("/public/tenant-types"),
   quote: (moduleIds, billingCycle) => api.post("/public/quote", { moduleIds, billingCycle }),
   register: (details) => api.post("/public/register", details),
   mySubscription: () => api.get("/tenant/subscription"),
@@ -72,6 +73,7 @@ export const tenancyApi = {
   setTenantStatus: (id, status, reason) => api.post(`/platform/tenants/${id}/status`, { status, reason }),
   resendAdminSignIn: (id) => api.post(`/platform/tenants/${id}/resend-admin`, {}),
   tenantOverview: (id) => api.get(`/platform/tenants/${id}/overview`),
+  tenantProfile: (id) => api.get(`/platform/tenants/${id}/profile`),
   tenantActivity: (id, params = {}) => api.get(`/platform/tenants/${id}/activity${qs(params)}`),
   tenantUserActivity: (id, userId, params = {}) => api.get(`/platform/tenants/${id}/users/${userId}/activity${qs(params)}`),
   setTenantModules: (id, modules) => api.put(`/platform/tenants/${id}/modules`, { modules }),
@@ -88,11 +90,27 @@ export const tenancyApi = {
 };
 
 // A guardian passes the ward's student ID; a student's own requests leave it out.
+// The portfolio of the signed-in student, or of a guardian's chosen ward.
+export const portfolioApi = (student) => {
+  const q = qs({ student: student || undefined });
+  return {
+    get: () => api.get(`/portal/portfolio${q}`),
+    addItem: (body) => api.post(`/portal/portfolio/items${q}`, body),
+    updateItem: (id, body) => api.put(`/portal/portfolio/items/${id}${q}`, body),
+    removeItem: (id) => api.delete(`/portal/portfolio/items/${id}${q}`),
+    addEvidence: (id, body) => api.post(`/portal/portfolio/items/${id}/evidence${q}`, body),
+    removeEvidence: (id) => api.delete(`/portal/portfolio/evidence/${id}${q}`),
+    evidenceFile: (id) => api.get(`/portal/portfolio/evidence/${id}${q}`),
+    saveProfile: (body) => api.put(`/portal/portfolio/profile${q}`, body),
+  };
+};
+
 export const portalApi = {
   me: (student) => api.get(`/portal/me${qs({ student })}`),
   invoices: (student) => api.get(`/portal/invoices${qs({ student })}`),
   academics: (student) => api.get(`/portal/academics${qs({ student })}`),
   fees: (student) => api.get(`/portal/fees${qs({ student })}`),
+  payFee: (invoiceId, amount, student) => api.post(`/portal/fees/invoices/${invoiceId}/pay${qs({ student })}`, { amount }),
   notices: () => api.get("/portal/notices"),
   library: (student) => api.get(`/portal/library${qs({ student })}`),
   payLink: (invoiceId, student) => api.post(`/portal/invoices/${invoiceId}/pay${qs({ student })}`, {}),
@@ -101,4 +119,16 @@ export const portalApi = {
   book: (mealId, quantity) => api.post(`/portal/meals/${mealId}/book`, { quantity }),
   changeBooking: (id, quantity) => api.put(`/portal/meal-bookings/${id}`, { quantity }),
   cancelBooking: (id) => api.post(`/portal/meal-bookings/${id}/cancel`, {}),
+  leaves: (student) => api.get(`/portal/leaves${qs({ student })}`),
+  applyLeave: (body, student) => api.post(`/portal/leaves${qs({ student })}`, body),
+  withdrawLeave: (id, student) => api.post(`/portal/leaves/${id}/cancel${qs({ student })}`, {}),
+  requests: (student) => api.get(`/portal/requests${qs({ student })}`),
+  record: (student, school) => api.get(`/portal/record${qs({ student, school })}`),
+  overview: (student) => api.get(`/portal/overview${qs({ student })}`),
+  attendanceCalendar: (month, student) => api.get(`/portal/attendance/calendar${qs({ month, student })}`),
+  routine: (student) => api.get(`/portal/routine${qs({ student })}`),
+  applyRequest: (body, student) => api.post(`/portal/requests${qs({ student })}`, body),
+  withdrawRequest: (id, student) => api.post(`/portal/requests/${id}/cancel${qs({ student })}`, {}),
+  startWorkflow: (id, body, student) => api.post(`/portal/workflows/${id}${qs({ student })}`, body),
+  withdrawWorkflow: (id, student) => api.post(`/portal/workflow-requests/${id}/cancel${qs({ student })}`, {}),
 };

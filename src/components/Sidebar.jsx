@@ -10,7 +10,7 @@ import SearchInput from "./ModuleSearch";
 import { useSidebarStore } from "@/store/useSidebarStore";
 import { useHostelPermissions } from "@/lib/hostelPermissions";
 import DueRentCount from "./DueRentCount";
-import { hasModuleAccess, pathAccess } from "@/lib/access";
+import { SELF_SERVICE_MODULES, hasModuleAccess, pathAccess } from "@/lib/access";
 
 export default function Sidebar({ isOpen, onClose }) {
   const searchQuery = useSidebarStore((state) => state.searchQuery);
@@ -29,7 +29,8 @@ export default function Sidebar({ isOpen, onClose }) {
   // "Not subscribed". Inside a bought module, a module or page the user has no permission for is locked too.
   // Only the platform menu stays hidden from anyone but the platform owner.
   // Until the server has answered, nothing is locked; it enforces access either way.
-  const shown = (item) => !me || !item.requiresRole || item.requiresRole.includes(me.role);
+  // forKinds: a module only some subscribers use (oversight is for education authorities).
+  const shown = (item) => !me || ((!item.requiresRole || item.requiresRole.includes(me.role)) && (!item.forKinds || item.forKinds.includes(me.tenantKind)));
   const isAdmin = me?.role === "ADMIN" || me?.role === "SUPER_ADMIN";
   const subLocked = (sub) =>
     Boolean(me) && ((sub.requiresRole && !sub.requiresRole.includes(me.role)) || (sub.requires && !can(sub.requires)) || (sub.permission && !has(sub.permission)) || (sub.href && !pathAccess(me, sub.href).ok));
@@ -41,8 +42,9 @@ export default function Sidebar({ isOpen, onClose }) {
         .filter((feature) => feature.moduleId === mod.moduleId)
         .map((feature) => ({ title: `${feature.icon || "🧩"} ${feature.name}`, href: `/admin/features/${feature.moduleId}/${feature.key}` }));
       const subMenus = [...(mod.subMenus || []), ...extra].map((sub) => ({ ...sub, locked: subLocked(sub) }));
-      const notSubscribed = Boolean(me) && Boolean(mod.moduleId) && !me.modules?.includes(mod.moduleId);
-      const locked = notSubscribed || (Boolean(me) && Boolean(mod.moduleId) && !hasModuleAccess(me, mod.moduleId));
+      const selfService = SELF_SERVICE_MODULES.includes(mod.moduleId);
+      const notSubscribed = !selfService && Boolean(me) && Boolean(mod.moduleId) && !me.modules?.includes(mod.moduleId);
+      const locked = !selfService && (notSubscribed || (Boolean(me) && Boolean(mod.moduleId) && !hasModuleAccess(me, mod.moduleId)));
       return { ...mod, locked, notSubscribed, subMenus: locked ? [] : subMenus };
     });
 
@@ -69,55 +71,9 @@ export default function Sidebar({ isOpen, onClose }) {
       .filter(Boolean);
   }
 
-  return (
-    <>
-      {/* মোবাইল ওভারলে - ডেস্কটপে যেন ব্লক না করে তাই lg:hidden দেওয়া হয়েছে */}
-      {isOpen && (
-        <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
-          onClick={onClose}
-        ></div>
-      )}
-
-      {/* মূল সাইডবার */}
-      <aside
-        className={`
-          fixed top-0 left-0 z-50 h-full bg-slate-900 text-slate-300 shadow-2xl 
-          transition-all duration-300 ease-in-out overflow-hidden
-          lg:relative lg:z-auto
-          
-          ${isOpen 
-            ? "w-80 translate-x-0" 
-            : "w-0 -translate-x-full"
-          }
-        `}
-      >
-        {/* ভেতরের ফিক্সড উইডথের কন্টেইনার (টেক্সট স্কুইজ প্রতিরোধ করে) */}
-        <div className="w-80 h-full flex flex-col">
-          
-          {/* Header */}
-          <div className="flex items-center justify-between h-16 px-5 border-b border-slate-800 flex-shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold text-sm">E</div>
-              <h1 className="text-lg font-bold text-white tracking-wide">Inst. ERP</h1>
-            </div>
-            <button onClick={onClose} className="text-slate-500 hover:text-white lg:hidden transition-colors">
-              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
-            </button>
-          </div>
-
-          {/* Search */}
-          <div className="flex-shrink-0 border-b border-slate-800">
-            <SearchInput />
-          </div>
-
-          {/* Navigation Tree */}
-          <nav className="flex-1 overflow-y-auto py-4 px-3 scrollbar-thin scrollbar-thumb-slate-700">
-            {filteredModules.length === 0 ? (
-              <p className="text-sm text-slate-500 text-center mt-10">No modules found.</p>
-            ) : (
-              <ul className="space-y-1">
-                {filteredModules.map((module, index) => (
+  const open = filteredModules.filter((module) => !module.locked);
+  const closed = filteredModules.filter((module) => module.locked);
+  const renderModule = (module, index) => (
                   <li key={module.id || index} className="mb-2">
                     {module.locked && module.notSubscribed && isAdmin ? (
                       <Link href="/admin/settings/subscription" onClick={onClose} title="Not in your subscription. Open Subscription & Modules to add it." data-locked="not-subscribed"
@@ -206,8 +162,68 @@ export default function Sidebar({ isOpen, onClose }) {
                     </details>
                     )}
                   </li>
-                ))}
+  );
+
+  return (
+    <>
+      {/* মোবাইল ওভারলে - ডেস্কটপে যেন ব্লক না করে তাই lg:hidden দেওয়া হয়েছে */}
+      {isOpen && (
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
+          onClick={onClose}
+        ></div>
+      )}
+
+      {/* মূল সাইডবার */}
+      <aside
+        className={`
+          fixed top-0 left-0 z-50 h-full bg-slate-900 text-slate-300 shadow-2xl 
+          transition-all duration-300 ease-in-out overflow-hidden
+          lg:relative lg:z-auto
+          
+          ${isOpen 
+            ? "w-80 translate-x-0" 
+            : "w-0 -translate-x-full"
+          }
+        `}
+      >
+        {/* ভেতরের ফিক্সড উইডথের কন্টেইনার (টেক্সট স্কুইজ প্রতিরোধ করে) */}
+        <div className="w-80 h-full flex flex-col">
+          
+          {/* Header */}
+          <div className="flex items-center justify-between h-16 px-5 border-b border-slate-800 flex-shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold text-sm">E</div>
+              <h1 className="text-lg font-bold text-white tracking-wide">CERIMS</h1>
+            </div>
+            <button onClick={onClose} className="text-slate-500 hover:text-white lg:hidden transition-colors">
+              <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" /></svg>
+            </button>
+          </div>
+
+          {/* Search */}
+          <div className="flex-shrink-0 border-b border-slate-800">
+            <SearchInput />
+          </div>
+
+          {/* Navigation Tree */}
+          <nav className="flex-1 overflow-y-auto py-4 px-3 scrollbar-thin scrollbar-thumb-slate-700">
+            {filteredModules.length === 0 ? (
+              <p className="text-sm text-slate-500 text-center mt-10">No modules found.</p>
+            ) : (
+              <ul className="space-y-1">
+                {open.map(renderModule)}
               </ul>
+            )}
+            {/* Modules not in the subscription, or not open to this person, are kept out of the way. */}
+            {closed.length > 0 && (
+              <details open={!!searchQuery} className="group/more mt-4 border-t border-slate-800 pt-3">
+                <summary className="flex cursor-pointer list-none items-center justify-between rounded-lg px-3 py-2 text-xs font-semibold uppercase tracking-wider text-slate-500 hover:bg-slate-800">
+                  <span>{isAdmin ? "More modules you can add" : "Other modules"} ({closed.length})</span>
+                  <svg className="h-3.5 w-3.5 transition-transform group-open/more:rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" /></svg>
+                </summary>
+                <ul className="mt-2 space-y-1">{closed.map(renderModule)}</ul>
+              </details>
             )}
           </nav>
         </div>

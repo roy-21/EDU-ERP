@@ -1,120 +1,55 @@
+"use client";
 
 import Link from "next/link";
+import { ErrorBanner, StatGrid, useData } from "@/components/erp/ui";
+import { systemService } from "@/lib/erpServices";
+import { AreaBadge } from "./_components/areaState";
 import { settingsMenu } from "./_components/settingsData";
 
-const stats = [
-  { label: "Total Settings", value: "12", icon: "🛠️" },
-  { label: "Configured Services", value: "08", icon: "✅" },
-  { label: "Active Gateways", value: "03", icon: "🔗" },
-  { label: "Pending Configuration", value: "02", icon: "⏳" },
-];
+const loadOverview = () => systemService.getSettingsOverview();
 
-const systemStatus = [
-  { name: "Institution Profile", status: "Configured" },
-  { name: "Academic Calendar", status: "Configured" },
-  { name: "SMTP Service", status: "Not Verified" },
-  { name: "SMS Gateway", status: "Pending" },
-  { name: "Payment Gateway", status: "Sandbox" },
-  { name: "Automatic Backup", status: "Enabled" },
-];
+function Counts({ areas }) {
+  const of = (state) => areas.filter((item) => item.state === state).length;
+  return (
+    <StatGrid isLoading={false} stats={[
+      { label: "Set up", value: `${of("READY")} of ${areas.length}` },
+      { label: "Partly set up", value: of("PARTLY") },
+      { label: "Not set up", value: of("EMPTY") },
+      { label: "Needs a look", value: of("ATTENTION"), color: of("ATTENTION") ? "text-red-700" : undefined },
+    ]} />
+  );
+}
+
+function Area({ item, area }) {
+  return (
+    <Link href={item.href} className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 transition hover:border-blue-300 hover:shadow-md">
+      <span className="flex items-start justify-between gap-2">
+        <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-blue-50 text-2xl" aria-hidden="true">{item.icon}</span>
+        {area && <AreaBadge state={area.state} />}
+      </span>
+      <span className="mt-4 font-semibold text-slate-800">{item.title}</span>
+      <span className="mt-2 text-sm text-slate-500">{item.description}</span>
+      {area && <span className="mt-3 text-sm text-slate-700">{area.detail}</span>}
+      {area && !area.inUse && <span className="mt-1 text-xs text-slate-500">Saved only. Nothing in CERIMS uses it yet.</span>}
+    </Link>
+  );
+}
 
 export default function SettingsDashboard() {
+  const { data, error } = useData(loadOverview);
+  const areas = data?.areas;
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-slate-800">
-          System Settings
-        </h1>
-        <p className="mt-1 text-sm text-slate-500">
-          Manage institution information, application preferences and
-          external service configurations.
-        </p>
+        <h1 className="text-2xl font-bold text-slate-800">Settings</h1>
+        <p className="mt-1 text-sm text-slate-500">Your institution&apos;s settings, and how each one stands now.</p>
       </div>
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {stats.map((stat) => (
-          <div
-            key={stat.label}
-            className="rounded-xl border border-slate-200 bg-white p-5"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-slate-500">{stat.label}</p>
-              <span className="text-2xl">{stat.icon}</span>
-            </div>
-            <h2 className="mt-3 text-2xl font-bold text-slate-800">
-              {stat.value}
-            </h2>
-          </div>
-        ))}
-      </div>
-
-      <div>
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-bold text-slate-800">
-            Settings Categories
-          </h2>
-          <Link
-            href="/admin/settings/features"
-            className="text-sm font-medium text-blue-600 hover:text-blue-700"
-          >
-            View All →
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {settingsMenu.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className="rounded-xl border border-slate-200 bg-white p-5 transition hover:-translate-y-1 hover:border-blue-300 hover:shadow-md"
-            >
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-lg bg-blue-50 text-2xl">
-                {item.icon}
-              </div>
-              <h3 className="font-semibold text-slate-800">
-                {item.title}
-              </h3>
-              <p className="mt-2 text-sm text-slate-500">
-                {item.description}
-              </p>
-              <p className="mt-4 text-sm font-medium text-blue-600">
-                Configure →
-              </p>
-            </Link>
-          ))}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="mb-4 text-lg font-bold text-slate-800">
-          Configuration Overview
-        </h2>
-
-        <div className="space-y-4">
-          {systemStatus.map((item) => (
-            <div
-              key={item.name}
-              className="flex flex-col justify-between gap-2 border-b border-slate-100 pb-3 last:border-0 last:pb-0 sm:flex-row sm:items-center"
-            >
-              <span className="text-sm font-medium text-slate-700">
-                {item.name}
-              </span>
-              <span className="w-fit rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
-                {item.status}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-blue-200 bg-blue-50 p-4">
-        <h3 className="font-semibold text-blue-800">
-          System Configuration
-        </h3>
-        <p className="mt-1 text-sm text-blue-700">
-          Changes to global settings may affect all users. Restrict access
-          to authorized administrators and keep a configuration audit log.
-        </p>
+      <ErrorBanner message={error} />
+      {!error && !areas && <p role="status" className="text-sm text-slate-500">Loading...</p>}
+      {data?.maintenance && <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><strong>Maintenance mode is on.</strong> Only admins of your institution can use CERIMS until it is switched off in General Settings.</p>}
+      {areas && <Counts areas={areas} />}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {settingsMenu.map((item) => <Area key={item.key} item={item} area={areas?.find((found) => found.key === item.key)} />)}
       </div>
     </div>
   );

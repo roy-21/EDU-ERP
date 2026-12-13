@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -45,6 +46,7 @@ const SCOPES = [
 ];
 
 function GroupForm({ group, onClose, onSaved }) {
+  const w = useWords();
   const { data: allocations } = useHostelData(hostelService.getAllocations);
   const [name, setName] = useState(group?.name || "");
   const [description, setDescription] = useState(group?.description || "");
@@ -71,8 +73,8 @@ function GroupForm({ group, onClose, onSaved }) {
       <Field id="group-search" label={`Members (${members.length} selected)`} wide>
         <input id="group-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search by name, ID or room" className={inputClass} />
         <div className="mt-2 max-h-56 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2">
-          {!allocations && <p className="text-sm text-slate-500">Loading students...</p>}
-          {allocations && students.length === 0 && <p className="text-sm text-slate-500">No students match.</p>}
+          {!allocations && <p className="text-sm text-slate-500">{w("Loading students...")}</p>}
+          {allocations && students.length === 0 && <p className="text-sm text-slate-500">{w("No students match.")}</p>}
           {students.map((item) => (
             <label key={item.id} className="flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-slate-50">
               <input type="checkbox" checked={members.includes(item.id)} onChange={() => toggle(item.id)} aria-label={`Member ${item.studentName}`} />
@@ -180,6 +182,7 @@ const loadGroups = () => hostelService.getFeeGroups();
 const loadNoGroups = () => Promise.resolve([]);
 
 export default function FeeManagement() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const canManage = has("manage_fees");
   const { data, error: loadError, isLoading, reload } = useHostelData(loadFees);
@@ -299,7 +302,7 @@ export default function FeeManagement() {
 
       {canManage && (
         <section className="rounded-xl border border-slate-200 bg-white p-4">
-          <h2 className="mb-3 font-bold text-slate-800">Student Groups</h2>
+          <h2 className="mb-3 font-bold text-slate-800">{w("Student Groups")}</h2>
           <DataTable columns={["Group", "Members", "Created By", "Action"]} hasRows={(groups || []).length > 0} emptyMessage="No groups yet. Make one to charge a fee to some students only." minWidth="min-w-[560px]">
             {(groups || []).map((item) => (
               <tr key={item.id} className="border-b border-slate-100">

@@ -19,7 +19,8 @@ import {
 } from "@/components/erp/ui";
 
 const loadSubscription = () => tenancyApi.mySubscription();
-const today = () => new Date().toISOString().slice(0, 10);
+// Today on the user's own calendar (toISOString would give the UTC date, a day behind before 6 am in Dhaka).
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 
 export default function SubscriptionPage() {
   const { isRole, isReady } = useMe();

@@ -5,9 +5,10 @@ import { db } from "../../database/db";
 import { newId, toIso, toMoney } from "../hostel/hostel.common";
 import { Actor, audit } from "../identity/identity.service";
 import { date, fail, has, inTx, myTeacherId, text } from "./academics.common";
+import { absenceAlerts } from "../notifications/absence-alerts.service";
 
 const ATTENDANCE_STATUS = ["PRESENT", "ABSENT", "LATE", "EXCUSED"];
-const EDIT_WINDOW_DAYS = 7;
+export const EDIT_WINDOW_DAYS = 7;
 const round2 = (value: number) => Math.round(value * 100) / 100;
 const todayUtc = () => new Date(Date.now() + 6 * 3_600_000).toISOString().slice(0, 10);
 
@@ -52,6 +53,33 @@ const loadClass = async (req: Request, classId: string, fullAccess: string) => {
 const roster = async (db_: PoolClient | typeof postgresService, sectionId: string) =>
   (await db_.query("SELECT id, student_no, full_name FROM acad_students WHERE section_id = $1 AND status = 'ACTIVE' ORDER BY student_no", [sectionId])).rows;
 
+// Whose results a class has: today's students, those who finished the term in this section and
+// have moved on (promoted, detained, graduated), and anyone with a mark in it. Results never
+// disappear when a student leaves the section.
+// The same three groups of students, each found through an index and joined with UNION: written with
+// OR, the database had to read every student of every institution for each class (slow at scale).
+const resultRoster = async (db_: PoolClient | typeof postgresService, sectionId: string, classId: string) =>
+  (await db_.query(
+    `SELECT st.id, st.student_no, st.full_name FROM acad_students st
+     WHERE st.id IN (
+       SELECT s.id FROM acad_students s WHERE s.section_id = $1 AND s.status = 'ACTIVE'
+       UNION SELECT t.student_id FROM acad_student_terms t WHERE t.section_id = $1 AND t.outcome IN ('PROMOTED', 'CONDITIONAL', 'DETAINED', 'GRADUATED')
+       UNION SELECT m.student_id FROM acad_marks m JOIN acad_assessments a ON a.id = m.assessment_id WHERE a.class_id = $2)
+     ORDER BY st.student_no`,
+    [sectionId, classId]
+  )).rows;
+
+// Students on approved leave that day (student leave in Application Management): an absence
+// on those days is excused. Keyed by lower-case student ID; the value is the application reference.
+const onLeaveOn = async (db_: PoolClient | typeof postgresService, institutionId: string, day: string) => {
+  const { rows } = await db_.query(
+    `SELECT LOWER(l.student_no) AS student_no, COALESCE(a.reference_no, '') AS reference_no FROM student_leaves l
+     LEFT JOIN app_applications a ON a.id = l.application_id
+     WHERE l.institution_id = $1 AND l.status = 'APPROVED' AND l.approved_from <= $2 AND l.approved_to >= $2`, [institutionId, day]);
+  return new Map<string, string>(rows.map((row: any) => [row.student_no, row.reference_no || "leave"]));
+};
+const leaveNote = (reference: string) => `On approved leave (${reference})`;
+
 const actorOf = (req: Request): Actor => ({
   institutionId: req.institutionId as string, userId: req.user?.userId || "", email: req.user?.email || "", role: req.user?.role || "", permissions: req.user?.permissions || [],
 });
@@ -80,6 +108,7 @@ export const attendanceService = {
     const { rows } = await postgresService.query("SELECT * FROM acad_attendance_sessions WHERE class_id = $1 AND held_on = $2 AND slot = $3", [classId, day, slot || "1"]);
     const marks = rows[0] ? (await postgresService.query("SELECT * FROM acad_attendance_marks WHERE session_id = $1", [rows[0].id])).rows : [];
     const byStudent = new Map(marks.map((row: any) => [row.student_id, row]));
+    const leave = await onLeaveOn(postgresService, req.institutionId as string, day);
     return {
       class: classFromRow(klass),
       heldOn: day,
@@ -87,10 +116,15 @@ export const attendanceService = {
       topic: rows[0]?.topic || "",
       takenBy: rows[0]?.taken_by || null,
       savedAt: toIso(rows[0]?.updated_at || null),
-      students: students.map((student: any) => ({
-        studentId: student.id, studentNo: student.student_no, fullName: student.full_name,
-        status: (byStudent.get(student.id) as any)?.status || null, note: (byStudent.get(student.id) as any)?.note || "",
-      })),
+      students: students.map((student: any) => {
+        const mark = byStudent.get(student.id) as any;
+        const onLeave = leave.get(String(student.student_no).toLowerCase()) || null;
+        return {
+          studentId: student.id, studentNo: student.student_no, fullName: student.full_name, onLeave,
+          // Not marked yet and on leave: excused unless the teacher marks otherwise.
+          status: mark?.status || (onLeave ? "EXCUSED" : null), note: mark?.note || (onLeave ? leaveNote(onLeave) : ""),
+        };
+      }),
     };
   },
 
@@ -105,7 +139,7 @@ export const attendanceService = {
     const marks = body?.marks;
     if (!Array.isArray(marks)) fail(400, "Send a mark for every student.");
     const actor = actorOf(req);
-    return inTx(async (tx) => {
+    const result = await inTx(async (tx) => {
       const students = await roster(tx, klass.section_id);
       const ids = new Set(students.map((row: any) => row.id));
       const given = new Map<string, any>();
@@ -133,13 +167,34 @@ export const attendanceService = {
           [sessionId, actor.institutionId, classId, heldOn, slot, text(body?.topic, "Topic", 200), actor.email]
         );
       }
+      // An absence on a day of approved leave is excused.
+      const leave = await onLeaveOn(tx, actor.institutionId, heldOn);
+      const numbers = new Map(students.map((row: any) => [row.id, String(row.student_no).toLowerCase()]));
+      let excusedForLeave = 0;
       for (const item of given.values()) {
-        await tx.query("INSERT INTO acad_attendance_marks (session_id, student_id, status, note) VALUES ($1, $2, $3, $4)", [sessionId, item.studentId, item.status, text(item.note, "Note", 200)]);
+        const reference = leave.get(numbers.get(item.studentId) as string);
+        let status = item.status;
+        let note = text(item.note, "Note", 200);
+        if (reference && status === "ABSENT") {
+          status = "EXCUSED";
+          note = leaveNote(reference);
+          excusedForLeave += 1;
+        }
+        item.status = status;
+        await tx.query("INSERT INTO acad_attendance_marks (session_id, student_id, status, note) VALUES ($1, $2, $3, $4)", [sessionId, item.studentId, status, note]);
       }
       const absent = [...given.values()].filter((item) => item.status === "ABSENT").length;
       await audit(tx, actor, rows[0] ? "Updated" : "Taken", "Attendance", sessionId, `${klass.course_code} ${klass.section_name} on ${heldOn} (period ${slot}): ${given.size - absent} present or late, ${absent} absent.`);
-      return { sessionId, heldOn, slot, marked: given.size, absent };
+      return { sessionId, heldOn, slot, marked: given.size, absent, excusedForLeave };
     });
+    // Guardians of absent children hear at once. A failed alert never undoes the saved register.
+    let guardiansAlerted = 0;
+    try {
+      guardiansAlerted = (await absenceAlerts.afterSave(actor.institutionId, result.sessionId)).alerted;
+    } catch (err) {
+      console.error("[Attendance] Absence alerts failed:", err);
+    }
+    return { ...result, guardiansAlerted };
   },
 
   // Late counts as attended; excused days are left out of the total.
@@ -194,7 +249,7 @@ export const attendanceService = {
 
 // ---- Exams, marks and results ----------------------------------------------------------
 
-const grading = async (institutionId: string) => {
+export const gradingOf = async (institutionId: string) => {
   const { rows } = await postgresService.query("SELECT data FROM erp_settings WHERE tenant_id = $1 AND section = 'grading'", [institutionId]);
   return rows[0]?.data || db.gradingConfig;
 };
@@ -225,18 +280,23 @@ const positive = (value: unknown, label: string, max: number) => {
 };
 
 // Weighted percentage across a class's assessments. Incomplete until every mark is in.
-const computeClass = async (classId: string, institutionId: string) => {
-  const config = await grading(institutionId);
+export const computeClass = async (classId: string, institutionId: string) => {
+  const config = await gradingOf(institutionId);
   const { rows: assessments } = await postgresService.query(
     `SELECT a.*, e.name, e.weight FROM acad_assessments a JOIN acad_exams e ON e.id = a.exam_id WHERE a.class_id = $1 ORDER BY e.created_at`,
     [classId]
   );
   const { rows: klass } = await postgresService.query("SELECT section_id FROM acad_classes WHERE id = $1", [classId]);
-  const students = await roster(postgresService, klass[0].section_id);
+  const students = await resultRoster(postgresService, klass[0].section_id, classId);
   const { rows: marks } = await postgresService.query(
     "SELECT m.* FROM acad_marks m JOIN acad_assessments a ON a.id = m.assessment_id WHERE a.class_id = $1",
     [classId]
   );
+  // A course sat again counts when it went better than before. The best of several comes last.
+  const { rows: resits } = await postgresService.query(
+    `SELECT x.student_id, x.kind, x.percent, r.retake_max_point FROM exam_resits x LEFT JOIN exam_resit_rules r ON r.institution_id = x.institution_id
+     WHERE x.class_id = $1 AND x.status = 'DONE' AND NOT x.was_absent ORDER BY x.percent`, [classId]);
+  const bestResit = new Map<string, any>(resits.map((row: any) => [row.student_id, row]));
   const key = (assessment: string, student: string) => `${assessment}|${student}`;
   const byKey = new Map(marks.map((row: any) => [key(row.assessment_id, row.student_id), row]));
   const totalWeight = assessments.reduce((sum: number, row: any) => sum + toMoney(row.weight), 0);
@@ -250,8 +310,18 @@ const computeClass = async (classId: string, institutionId: string) => {
       score += (value / toMoney(assessment.max_marks)) * toMoney(assessment.weight);
       return { exam: assessment.name, marks: mark ? (mark.is_absent ? null : mark.marks === null ? null : toMoney(mark.marks)) : null, isAbsent: Boolean(mark?.is_absent), maxMarks: toMoney(assessment.max_marks) };
     });
-    const percent = totalWeight ? round2((score / totalWeight) * 100) : 0;
-    return { studentId: student.id, studentNo: student.student_no, fullName: student.full_name, parts, complete, percent, ...(complete ? gradeFor(config, percent) : { letter: null, gradePoint: null, passed: null }) };
+    const first = totalWeight ? round2((score / totalWeight) * 100) : 0;
+    const again = complete ? bestResit.get(student.id) : undefined;
+    const better = Boolean(again) && toMoney(again.percent) > first;
+    const percent = better ? toMoney(again.percent) : first;
+    const grade: { letter: string | null; gradePoint: number | null; passed: boolean | null } = complete ? gradeFor(config, percent) : { letter: null, gradePoint: null, passed: null };
+    // Some institutions let a retake give a limited grade at most.
+    if (better && again.kind === "RETAKE" && again.retake_max_point !== null && Number(grade.gradePoint) > Number(again.retake_max_point)) {
+      const limit = [...config.gradeRanges].filter((range: any) => Number(range.gradePoint) <= Number(again.retake_max_point)).sort((a: any, b: any) => b.gradePoint - a.gradePoint)[0];
+      if (limit) Object.assign(grade, { letter: limit.letter, gradePoint: Number(limit.gradePoint) });
+    }
+    const resit = again ? { kind: again.kind as string, percent: toMoney(again.percent), before: first } : null;
+    return { studentId: student.id, studentNo: student.student_no, fullName: student.full_name, parts, complete, percent, resit, ...grade };
   });
   return { assessments, totalWeight, results };
 };
@@ -351,7 +421,7 @@ export const examsService = {
     );
     if (!rows[0]) fail(404, "Assessment not found.");
     const klass = await loadClass(req, rows[0].class_id, "examination.approve");
-    const students = await roster(postgresService, klass.section_id);
+    const students = await resultRoster(postgresService, klass.section_id, klass.id);
     const marks = await postgresService.query("SELECT * FROM acad_marks WHERE assessment_id = $1", [assessmentId]);
     const byStudent = new Map(marks.rows.map((row: any) => [row.student_id, row]));
     return {
@@ -444,7 +514,7 @@ export const examsService = {
        ORDER BY se.starts_on, s.term_no, c.code`,
       [institutionId, studentId]
     );
-    const config = await grading(institutionId);
+    const config = await gradingOf(institutionId);
     const terms = new Map<string, any>();
     let points = 0;
     let credits = 0;
@@ -456,7 +526,7 @@ export const examsService = {
       if (!terms.has(key)) terms.set(key, { session: row.session_name, term: `${row.term_label} ${row.term_no}`, courses: [], points: 0, credits: 0 });
       const term = terms.get(key);
       const credit = toMoney(row.credits);
-      term.courses.push({ courseCode: row.code, courseTitle: row.title, credits: credit, percent: mine.percent, letter: mine.letter, gradePoint: mine.gradePoint, passed: mine.passed });
+      term.courses.push({ classId: row.id, resit: mine.resit, courseCode: row.code, courseTitle: row.title, credits: credit, percent: mine.percent, letter: mine.letter, gradePoint: mine.gradePoint, passed: mine.passed });
       term.points += (mine.gradePoint as number) * credit;
       term.credits += credit;
       points += (mine.gradePoint as number) * credit;

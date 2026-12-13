@@ -1,230 +1,125 @@
+"use client";
+
 import Link from "next/link";
-import { monitoringMenu } from "./_components/monitoringData";
+import { StatGrid, formatDateTime } from "@/components/erp/ui";
+import { monitoringApi } from "@/lib/monitoringApi";
+import { LoadState, Meter, MonitoringShell, Note, Panel, State, between, count, duration, useLiveData } from "./_components/monitoringUi";
 
-const stats = [
-  { title: "Monitored Services", value: "32", icon: "📡" },
-  { title: "Healthy Services", value: "26", icon: "🟢" },
-  { title: "Warnings", value: "04", icon: "⚠️" },
-  { title: "Critical Issues", value: "02", icon: "🔴" },
-];
+const link = "text-blue-700 hover:underline";
 
-const systemMetrics = [
-  { label: "CPU Usage", value: "42%", width: "42%", status: "Healthy" },
-  { label: "Memory Usage", value: "68%", width: "68%", status: "Healthy" },
-  { label: "Disk Usage", value: "78%", width: "78%", status: "Warning" },
-  { label: "API Availability", value: "99.8%", width: "99.8%", status: "Healthy" },
-];
-
-const activities = [
-  {
-    title: "Main application server checked",
-    description: "Server health check completed successfully.",
-    time: "Today, 10:30 AM",
-    status: "Healthy",
-  },
-  {
-    title: "Notification queue backlog",
-    description: "Pending notification jobs are above the expected threshold.",
-    time: "Today, 10:25 AM",
-    status: "Warning",
-  },
-  {
-    title: "Payment API response delay",
-    description: "Payment API response time is higher than normal.",
-    time: "Today, 10:20 AM",
-    status: "Warning",
-  },
-  {
-    title: "Backup cron job failed",
-    description: "The scheduled backup job requires investigation.",
-    time: "Today, 08:00 AM",
-    status: "Critical",
-  },
-];
-
-export default function MonitoringDashboard() {
+function Service({ item }) {
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <p className="text-sm text-slate-500">
-          Admin / System Monitoring
-        </p>
-
-        <h1 className="mt-1 text-2xl font-bold text-slate-800">
-          System Monitoring Dashboard
-        </h1>
-
-        <p className="mt-1 text-sm text-slate-500">
-          Monitor server infrastructure, databases, APIs and application performance.
-        </p>
+    <li className="rounded-xl border border-slate-200 bg-white p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="font-semibold text-slate-800">{item.label}</h2>
+        <State tone={!item.up ? "red" : item.detail ? "amber" : "green"}>{!item.up ? "Not answering" : item.detail ? "Partly working" : "Working"}</State>
       </div>
+      {item.detail && <p className="mt-2 text-sm text-slate-700">{item.detail}</p>}
+      <p className="mt-2 text-xs text-slate-500">
+        {item.key === "SERVER" ? "Running" : item.up ? "Seen working" : "Not answering"} since {formatDateTime(item.since)}
+        {item.ms !== null && `, answered in ${duration(item.ms)}`}
+      </p>
+    </li>
+  );
+}
 
-      {/* Stats */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {stats.map((item) => (
-          <div
-            key={item.title}
-            className="rounded-xl border border-slate-200 bg-white p-5"
-          >
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-slate-500">{item.title}</p>
-              <span className="text-2xl">{item.icon}</span>
-            </div>
-
-            <h2 className="mt-3 text-2xl font-bold text-slate-800">
-              {item.value}
-            </h2>
-          </div>
+function Attention({ data }) {
+  const { problems } = data.jobs;
+  const { stuck, failed } = data.queues;
+  const { backup } = data;
+  const backupProblem = !backup.enabled ? "are switched off, so nothing can be brought back if the database is lost." : backup.inTrouble ? "have a problem." : "";
+  if (!problems.length && !stuck.length && !failed && !backupProblem) return null;
+  return (
+    <Panel title="Needs a look">
+      <ul className="space-y-2 text-sm text-slate-700">
+        {backupProblem && <li><Link href="/admin/monitoring/backups" className={link}>Database backups</Link> {backupProblem}</li>}
+        {problems.map((job) => (
+          <li key={job.label}>
+            <Link href="/admin/monitoring/cron-jobs" className={link}>{job.label}</Link> {job.state === "LATE" ? "has not finished a turn for a long time." : "failed the last time it ran."}
+          </li>
         ))}
-      </div>
+        {stuck.map((label) => (
+          <li key={label}><Link href="/admin/monitoring/queue" className={link}>{label}</Link>: work has waited for more than half an hour.</li>
+        ))}
+        {failed > 0 && <li><Link href="/admin/monitoring/queue" className={link}>{count(failed)} item{failed === 1 ? "" : "s"}</Link> in the queues failed in the last 7 days.</li>}
+      </ul>
+    </Panel>
+  );
+}
 
-      {/* System metrics */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <div className="mb-5">
-          <h2 className="font-semibold text-slate-800">
-            System Resource Overview
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Sample resource utilization metrics.
-          </p>
-        </div>
-
-        <div className="grid gap-6 sm:grid-cols-2">
-          {systemMetrics.map((item) => (
-            <div key={item.label}>
-              <div className="mb-2 flex items-center justify-between gap-3">
-                <span className="text-sm font-medium text-slate-700">
-                  {item.label}
-                </span>
-                <span className="text-sm font-semibold text-slate-800">
-                  {item.value}
-                </span>
-              </div>
-
-              <div className="h-2.5 overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className={`h-full rounded-full ${
-                    item.status === "Warning"
-                      ? "bg-yellow-500"
-                      : "bg-blue-600"
-                  }`}
-                  style={{ width: item.width }}
-                />
-              </div>
-
-              <p className="mt-1 text-xs text-slate-400">
-                {item.status}
-              </p>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Monitoring features */}
-      <div>
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-800">
-              Monitoring Features
-            </h2>
-            <p className="text-sm text-slate-500">
-              Select a monitoring module to inspect detailed records.
-            </p>
-          </div>
-
-          <Link
-            href="/admin/monitoring/features"
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-          >
-            View All Features
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {monitoringMenu.map((item) => (
-            <Link
-              key={item.key}
-              href={item.href}
-              className="group rounded-xl border border-slate-200 bg-white p-5 transition hover:border-blue-300 hover:shadow-md"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-3xl">{item.icon}</span>
-                <span className="text-slate-400 transition group-hover:translate-x-1 group-hover:text-blue-600">
-                  →
-                </span>
-              </div>
-
-              <h3 className="mt-4 font-semibold text-slate-800">
-                {item.title}
-              </h3>
-
-              <p className="mt-1 text-sm text-slate-500">
-                Monitor and review {item.title.toLowerCase()}.
-              </p>
-            </Link>
-          ))}
-        </div>
-      </div>
-
-      {/* Recent activities */}
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-200 p-5">
-          <h2 className="font-semibold text-slate-800">
-            Recent Monitoring Activities
-          </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Latest system health checks and alerts.
-          </p>
-        </div>
-
-        <div className="divide-y divide-slate-100">
-          {activities.map((item, index) => (
-            <div
-              key={index}
-              className="flex flex-col justify-between gap-3 p-5 sm:flex-row sm:items-center"
-            >
+function Incidents({ data }) {
+  return (
+    <Panel title="When something stopped working"
+      note={`A problem is written down after three bad readings in a row, about three minutes.${data.whole ? " Super admins are told in the bell when it starts and when it is over." : ""}`}>
+      {data.incidents.length === 0 ? <p className="text-sm text-slate-500">Nothing has stopped working since recording began.</p> : (
+        <ul className="divide-y divide-slate-100 text-sm">
+          {data.incidents.map((item) => (
+            <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 py-3">
               <div>
-                <h3 className="text-sm font-semibold text-slate-800">
-                  {item.title}
-                </h3>
-
-                <p className="mt-1 text-sm text-slate-500">
-                  {item.description}
-                </p>
-
-                <p className="mt-1 text-xs text-slate-400">
-                  {item.time}
-                </p>
+                <p className="font-medium text-slate-800">{item.label}</p>
+                {item.detail && <p className="text-slate-600">{item.detail}</p>}
+                <p className="text-xs text-slate-500">From {formatDateTime(item.startedAt)}{item.endedAt && ` to ${formatDateTime(item.endedAt)}, ${between(item.startedAt, item.endedAt)}`}</p>
               </div>
-
-              <span
-                className={`w-fit rounded-full px-3 py-1 text-xs font-medium ${
-                  item.status === "Healthy"
-                    ? "bg-green-100 text-green-700"
-                    : item.status === "Warning"
-                    ? "bg-yellow-100 text-yellow-700"
-                    : "bg-red-100 text-red-700"
-                }`}
-              >
-                {item.status}
-              </span>
-            </div>
+              <State tone={item.endedAt ? "green" : "red"}>{item.endedAt ? "Over" : "Still a problem"}</State>
+            </li>
           ))}
-        </div>
-      </div>
+        </ul>
+      )}
+    </Panel>
+  );
+}
 
-      {/* Notice */}
-      <div className="rounded-xl border border-blue-100 bg-blue-50 p-5">
-        <h3 className="font-semibold text-blue-900">
-          Monitoring Information
-        </h3>
+function Overview() {
+  const result = useLiveData(monitoringApi.overview);
+  const { data } = result;
+  return (
+    <>
+      <LoadState result={result} at={data?.checkedAt} />
+      {data && (
+        <>
+          {!data.whole && <Note>The services are shared by every institution. Requests, errors and queues on these pages are your own institution&apos;s only.</Note>}
+          <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{data.services.map((item) => <Service key={item.key} item={item} />)}</ul>
+          <StatGrid isLoading={false} stats={[
+            { label: "Requests in 24 hours", value: count(data.requests.requests) },
+            { label: "Failed on the server", value: count(data.requests.serverErrors), color: data.requests.serverErrors ? "text-red-700" : undefined },
+            { label: "Open errors", value: count(data.openErrors), color: data.openErrors ? "text-red-700" : undefined },
+            { label: "Work waiting in queues", value: count(data.queues.waiting), color: data.queues.stuck.length ? "text-amber-700" : undefined },
+            { label: "Jobs with a problem", value: `${data.jobs.problems.length} of ${data.jobs.total}`, color: data.jobs.problems.length ? "text-red-700" : undefined },
+          ]} />
+          <Attention data={data} />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Panel title="The server's machine">
+              <div className="space-y-5">
+                <Meter label="Processor" percent={data.resources.cpuPercent} />
+                <Meter label="Memory" percent={data.resources.memoryPercent} />
+                <Meter label="Disk" percent={data.resources.diskPercent} high={data.resources.diskFullPercent} />
+              </div>
+            </Panel>
+            <Panel title="Sending messages" note="Whether the server has been set up to send, not whether a message arrived.">
+              <ul className="space-y-3 text-sm">
+                {[["Email", data.setup.email], ["SMS", data.setup.sms]].map(([label, ready]) => (
+                  <li key={label} className="flex items-center justify-between gap-2">
+                    <span className="text-slate-700">{label}</span><State tone={ready ? "green" : "slate"}>{ready ? "Set up" : "Not set up"}</State>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-5 flex items-center justify-between gap-2 border-t border-slate-100 pt-4 text-sm">
+                <Link href="/admin/monitoring/backups" className={link}>Last database backup</Link>
+                <span className="text-slate-700">{data.backup.lastGoodAt ? formatDateTime(data.backup.lastGoodAt) : "None yet"}</span>
+              </div>
+            </Panel>
+          </div>
+          <Incidents data={data} />
+        </>
+      )}
+    </>
+  );
+}
 
-        <p className="mt-1 text-sm text-blue-800">
-          Dashboard metrics are sample values. Connect server-side monitoring
-          agents and health-check services to display actual infrastructure data.
-        </p>
-      </div>
-    </div>
+export default function MonitoringPage() {
+  return (
+    <MonitoringShell title="System Monitoring" subtitle="The state of CERIMS right now: services, work in the background, requests and errors.">
+      <Overview />
+    </MonitoringShell>
   );
 }

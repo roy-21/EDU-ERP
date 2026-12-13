@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import Link from "next/link";
 import { financeApi } from "@/lib/operationsApi";
 import QuickForm, { label, todayLocal } from "@/components/erp/QuickForm";
 import { Detail, ViewModal, formatDateTime, friendlyError, money, secondaryButton, primaryButton, useData } from "@/components/erp/ui";
@@ -40,10 +41,17 @@ export function printReceipt(payment) {
   win.document.close();
 }
 
+// Anyone who works in Finance may ask for an action that needs approval first.
+export const mayDo = (can, gate, right) => can(right) || Boolean(gate?.enabled && can("finance.approve", "finance.delete", "finance.create"));
+// What to say after it: done, or sent for approval.
+export const outcome = (result, text) => (result?.approval ? `Sent for approval as ${result.approval.referenceNo}. Nothing changes until someone else approves it.` : text);
+export const gateHint = (gate) => (gate?.enabled ? `${gate.above ? `Above ${money(gate.above)} this` : "This"} is sent for approval first.` : undefined);
+
 // The full invoice with its lines, adjustments and payments, and what the user may do with it.
 export function InvoiceView({ invoiceId, can, onClose, onChanged }) {
   const load = useCallback(() => financeApi.invoice(invoiceId), [invoiceId]);
   const { data: invoice, error, reload } = useData(load);
+  const { data: gates } = useData(financeApi.approvalSettings);
   const [form, setForm] = useState(null);
   const [message, setMessage] = useState("");
 
@@ -58,8 +66,8 @@ export function InvoiceView({ invoiceId, can, onClose, onChanged }) {
   const actions = invoice && (
     <>
       {open && invoice.outstanding > 0 && can("finance.create") && <button onClick={() => setForm("pay")} className={primaryButton}>Record Payment</button>}
-      {open && can("finance.approve") && <button onClick={() => setForm("adjust")} className={secondaryButton}>Waiver / Fine</button>}
-      {open && invoice.paidAmount === 0 && can("finance.delete") && <button onClick={() => setForm("cancel")} className={secondaryButton}>Cancel Invoice</button>}
+      {open && mayDo(can, gates?.waiver, "finance.approve") && <button onClick={() => setForm("adjust")} className={secondaryButton}>Waiver / Fine</button>}
+      {open && invoice.paidAmount === 0 && mayDo(can, gates?.cancel, "finance.delete") && <button onClick={() => setForm("cancel")} className={secondaryButton}>Cancel Invoice</button>}
     </>
   );
 
@@ -80,6 +88,13 @@ export function InvoiceView({ invoiceId, can, onClose, onChanged }) {
             <div><p className="text-xs text-slate-500">Status</p><div className="mt-1"><StateBadge state={invoice.state} /></div></div>
           </div>
           {invoice.status === "CANCELLED" && <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-600">Cancelled: {invoice.cancelReason}</p>}
+          {invoice.waitingApproval?.length > 0 && (
+            <ul className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+              {invoice.waitingApproval.map((item) => (
+                <li key={item.id}><Link href={`/admin/application/${item.id}`} className="font-medium underline">{item.referenceNo}</Link>: {item.title}, asked by {item.askedBy}{item.waitingFor ? `. Waiting for: ${item.waitingFor}` : ""}.</li>
+              ))}
+            </ul>
+          )}
           <table className="w-full text-left text-sm">
             <thead><tr className="border-b border-slate-200 text-slate-500"><th className="py-2">Item</th><th className="py-2 text-right">Amount</th></tr></thead>
             <tbody>
@@ -132,16 +147,16 @@ export function InvoiceView({ invoiceId, can, onClose, onChanged }) {
       {form === "adjust" && invoice && (
         <QuickForm title="Waiver, discount or fine" submitLabel="Apply" onClose={() => setForm(null)} initial={{ kind: "WAIVER" }}
           fields={[
-            { name: "kind", label: "Kind", type: "select", noBlank: true, options: [["WAIVER", "Waiver (lowers what is owed)"], ["DISCOUNT", "Discount (lowers what is owed)"], ["FINE", "Fine (raises what is owed)"]] },
+            { name: "kind", label: "Kind", type: "select", noBlank: true, options: [["WAIVER", "Waiver (lowers what is owed)"], ["DISCOUNT", "Discount (lowers what is owed)"], ...(can("finance.approve") ? [["FINE", "Fine (raises what is owed)"]] : [])], hint: gateHint(gates?.waiver) },
             { name: "amount", label: "Amount (৳) *", type: "number", step: "0.01" },
             { name: "reason", label: "Reason *", wide: true },
           ]}
-          onSubmit={async (body) => { await financeApi.adjust(invoice.id, body); done(`${label(body.kind)} applied.`); }} />
+          onSubmit={async (body) => { done(outcome(await financeApi.adjust(invoice.id, body), `${label(body.kind)} applied.`)); }} />
       )}
       {form === "cancel" && invoice && (
         <QuickForm title={`Cancel ${invoice.invoiceNumber}`} submitLabel="Cancel Invoice" onClose={() => setForm(null)}
-          fields={[{ name: "reason", label: "Reason *", wide: true }]}
-          onSubmit={async (body) => { await financeApi.cancel(invoice.id, body.reason); done("Invoice cancelled."); }} />
+          fields={[{ name: "reason", label: "Reason *", wide: true, hint: gateHint(gates?.cancel) }]}
+          onSubmit={async (body) => { done(outcome(await financeApi.cancel(invoice.id, body.reason), "Invoice cancelled.")); }} />
       )}
     </ViewModal>
   );

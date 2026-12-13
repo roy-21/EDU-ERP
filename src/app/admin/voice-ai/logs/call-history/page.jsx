@@ -1,6 +1,5 @@
+import { redirect } from "next/navigation";
 
-import VoiceAIWorkspace from "../../_components/VoiceAIWorkspace";
-
-export default function CallHistoryPage() {
-  return <VoiceAIWorkspace pageKey="callHistory" />;
+export default function Page() {
+  redirect("/admin/voice-ai/assistant/calls");
 }

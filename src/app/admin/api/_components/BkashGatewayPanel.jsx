@@ -170,9 +170,9 @@ function TransactionsPanel() {
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5">
-      <h2 className="font-bold text-slate-800">Online Payments</h2>
+      <h2 className="font-bold text-slate-800">Hostel Rent Payments</h2>
       <p className="mb-4 mt-1 text-sm text-slate-500">
-        Every bKash attempt. Payments marked Review reached bKash but were not applied, so a person must check them.
+        Every bKash attempt to pay hostel rent. Payments marked Review reached bKash but were not applied, so a person must check them.
       </p>
       <ErrorBanner message={actionError} onDismiss={() => setActionError("")} />
       <DataTable
@@ -225,7 +225,7 @@ function ConfigPanel() {
         <div>
           <h2 className="font-bold text-slate-800">bKash Merchant Integration</h2>
           <p className="mt-1 text-sm text-slate-500">
-            Used by hostel rent payment links. Secret values are encrypted and never shown again.
+            Used for tuition and fees, hostel rent and library fines. Secret values are encrypted and never shown again.
           </p>
         </div>
         {config && <StatusBadge status={config.health} />}
@@ -251,7 +251,7 @@ export default function BkashGatewayPanel() {
   if (!isReady) return null;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 p-4 pb-0 md:p-6 md:pb-0">
+    <div className="space-y-6">
       {has("configure_rent") && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <div className="lg:col-span-2">

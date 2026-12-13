@@ -1,8 +1,10 @@
 "use client";
 
+import ProfileSummary from "@/components/erp/ProfileSummary";
 import { useCallback, useState } from "react";
 import { tenancyApi } from "@/lib/identityServices";
 import { useMe } from "@/lib/useMe";
+import AssistantUsage from "./AssistantUsage";
 import { ActivityList, Origin, UserActivity } from "@/components/erp/ActivityViews";
 import {
   DataTable,
@@ -26,6 +28,7 @@ const TABS = [
   { id: "tenants", label: "Institutions" },
   { id: "billing", label: "Billing" },
   { id: "pricing", label: "Module Prices" },
+  { id: "assistant", label: "AI Assistant Usage" },
 ];
 const PAY_METHODS = ["Bank Transfer", "bKash", "Nagad", "Cash", "Cheque", "Card"];
 
@@ -105,6 +108,8 @@ function TenantDetailsModal({ tenant, onClose }) {
   const [tab, setTab] = useState("users");
   const [focus, setFocus] = useState(null);
   const loadTenantActivity = useCallback((params) => tenancyApi.tenantActivity(tenant.id, params), [tenant.id]);
+  const loadProfile = useCallback(() => tenancyApi.tenantProfile(tenant.id), [tenant.id]);
+  const { data: profile, error: profileError } = useData(loadProfile);
   const loadUser = useCallback((params) => (focus?.type === "user" ? tenancyApi.tenantUserActivity(tenant.id, focus.id, params) : Promise.resolve(null)), [tenant.id, focus]);
   const loadRole = useCallback((params) => tenancyApi.tenantActivity(tenant.id, { ...params, roleId: focus?.type === "role" ? focus.id : "" }), [tenant.id, focus]);
 
@@ -131,7 +136,7 @@ function TenantDetailsModal({ tenant, onClose }) {
             {data.modules.length === 0 ? <span className="text-xs text-slate-500">Only the core modules.</span> : data.modules.map((id) => <span key={id} className="rounded-full bg-blue-50 px-2 py-0.5 text-xs text-blue-700">{id}</span>)}
           </div>
           <div role="tablist" className="flex gap-2 border-b border-slate-200">
-            {[["users", `Users (${data.users.length})`], ["roles", `Roles (${data.roles.length})`], ["activity", "All activity"]].map(([id, label]) => (
+            {[["users", `Users (${data.users.length})`], ["roles", `Roles (${data.roles.length})`], ["activity", "All activity"], ["profile", profile ? `Profile (${profile.completeness.percent}%)` : "Profile"]].map(([id, label]) => (
               <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
                 className={`px-4 py-2 text-sm font-medium ${tab === id ? "border-b-2 border-blue-600 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}>{label}</button>
             ))}
@@ -167,6 +172,7 @@ function TenantDetailsModal({ tenant, onClose }) {
             </DataTable>
           )}
           {tab === "activity" && <ActivityList load={loadTenantActivity} />}
+          {tab === "profile" && (profile ? <ProfileSummary data={profile} /> : <p className="text-sm text-slate-500">{profileError || "Loading..."}</p>)}
         </>
       )}
     </ViewModal>
@@ -355,6 +361,8 @@ export default function PlatformPage() {
           </DataTable>
         </section>
       )}
+
+      {tab === "assistant" && <AssistantUsage />}
 
       {tab === "pricing" && (
         <section className="rounded-xl border border-slate-200 bg-white">

@@ -1,5 +1,5 @@
-import NotConnected from "../_components/NotConnected";
+import { redirect } from "next/navigation";
 
-export default function SmsPage() {
-  return <NotConnected title="SMS" channel="SMS" needs="an account with a Bangladeshi SMS gateway (for example a masking or non-masking sender ID) and its API key on the server" />;
+export default function Page() {
+  redirect("/admin/notification/sms");
 }

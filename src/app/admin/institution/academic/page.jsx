@@ -22,14 +22,45 @@ import {
 const yes = (value) => (value ? "Yes" : "");
 
 // Each tab: what it lists, its columns, and the fields of its form.
+const SHIFTS = { MORNING: "Morning", DAY: "Day", EVENING: "Evening" };
+const ACTIVE = { name: "status", label: "Status", type: "select", options: () => [["ACTIVE", "Active"], ["INACTIVE", "Inactive"]] };
 const TABS = [
   {
-    kind: "departments", label: "Departments", single: "Department",
-    columns: [["Code", (r) => r.code], ["Name", (r) => r.name], ["Programs", (r) => r.programs], ["Teachers", (r) => r.teachers], ["Students", (r) => r.students], ["Status", (r) => r.status]],
+    kind: "campuses", label: "Campuses", single: "Campus",
+    columns: [["Code", (r) => r.code], ["Name", (r) => <>{r.name}{r.isMain && <span className="ml-2 rounded-full bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-800">Main</span>}</>],
+      ["Address", (r) => <>{r.address || "—"}{r.lat !== null && <> <a href={`https://www.openstreetmap.org/?mlat=${r.lat}&mlon=${r.lng}#map=16/${r.lat}/${r.lng}`} target="_blank" rel="noreferrer" className="whitespace-nowrap text-blue-700 underline">See on a map</a></>}</>],
+      ["In charge", (r) => [r.inCharge, r.phone].filter(Boolean).join(", ") || "—"], ["Departments", (r) => r.departments], ["Sections now", (r) => r.sections], ["Students", (r) => r.students], ["Status", (r) => (r.status === "ACTIVE" ? "Active" : "Inactive")]],
     fields: [
       { name: "code", label: "Code *", type: "text" },
       { name: "name", label: "Name *", type: "text" },
-      { name: "status", label: "Status", type: "select", options: () => [["ACTIVE", "Active"], ["INACTIVE", "Inactive"]] },
+      { name: "address", label: "Address", type: "text", wide: true },
+      { name: "inCharge", label: "Person in charge", type: "text" },
+      { name: "phone", label: "Phone", type: "text" },
+      { name: "lat", label: "Latitude", type: "number", step: "any", optional: true },
+      { name: "lng", label: "Longitude", type: "number", step: "any", optional: true },
+      { name: "isMain", label: "This is the main campus", type: "checkbox" },
+      ACTIVE,
+    ],
+  },
+  {
+    kind: "faculties", label: "Faculties", single: "Faculty",
+    columns: [["Code", (r) => r.code], ["Name", (r) => r.name], ["Dean", (r) => r.deanName || "—"], ["Departments", (r) => r.departments], ["Programs", (r) => r.programs], ["Teachers", (r) => r.teachers], ["Students", (r) => r.students], ["Status", (r) => (r.status === "ACTIVE" ? "Active" : "Inactive")]],
+    fields: [
+      { name: "code", label: "Code * (e.g. SCI)", type: "text" },
+      { name: "name", label: "Name * (e.g. Science)", type: "text" },
+      { name: "deanId", label: "Dean", type: "select", optional: true, options: (lists) => lists.teachers.filter((t) => t.status !== "INACTIVE").map((t) => [t.id, `${t.fullName} (${t.employeeNo})`]) },
+      ACTIVE,
+    ],
+  },
+  {
+    kind: "departments", label: "Departments", single: "Department",
+    columns: [["Code", (r) => r.code], ["Name", (r) => r.name], ["Faculty", (r) => r.facultyName || "—"], ["Campus", (r) => r.campusName || "—"], ["Programs", (r) => r.programs], ["Teachers", (r) => r.teachers], ["Students", (r) => r.students], ["Status", (r) => r.status]],
+    fields: [
+      { name: "code", label: "Code *", type: "text" },
+      { name: "name", label: "Name *", type: "text" },
+      { name: "facultyId", label: "Faculty", type: "select", optional: true, options: (lists) => lists.faculties.map((f) => [f.id, f.name]) },
+      { name: "campusId", label: "Campus", type: "select", optional: true, options: (lists) => lists.campuses.map((c) => [c.id, c.name]) },
+      ACTIVE,
     ],
   },
   {
@@ -56,7 +87,7 @@ const TABS = [
   },
   {
     kind: "sections", label: "Batches & Sections", single: "Section",
-    columns: [["Section", (r) => `${r.programCode} ${r.termLabel} ${r.termNo} (${r.name})`], ["Session", (r) => r.sessionName], ["Students", (r) => `${r.students} / ${r.capacity}`], ["Class Teacher", (r) => r.classTeacherName || "—"]],
+    columns: [["Section", (r) => `${r.programCode} ${r.termLabel} ${r.termNo} (${r.name})`], ["Session", (r) => r.sessionName], ["Students", (r) => `${r.students} / ${r.capacity}`], ["Class Teacher", (r) => r.classTeacherName || "—"], ["Shift", (r) => SHIFTS[r.shift] || "—"], ["Campus", (r) => r.campusName || "—"]],
     fields: [
       { name: "programId", label: "Program *", type: "select", options: (lists) => lists.programs.map((p) => [p.id, `${p.code} · ${p.name}`]) },
       { name: "sessionId", label: "Session *", type: "select", options: (lists) => lists.sessions.map((s) => [s.id, s.name]) },
@@ -64,17 +95,21 @@ const TABS = [
       { name: "name", label: "Section name * (e.g. A)", type: "text" },
       { name: "capacity", label: "Capacity", type: "number" },
       { name: "classTeacherId", label: "Class teacher", type: "select", optional: true, options: (lists) => lists.teachers.map((t) => [t.id, `${t.fullName} (${t.employeeNo})`]) },
+      { name: "shift", label: "Shift", type: "select", optional: true, options: () => Object.entries(SHIFTS) },
+      { name: "campusId", label: "Campus, if not the department's", type: "select", optional: true, options: (lists) => lists.campuses.map((c) => [c.id, c.name]) },
     ],
   },
   {
     kind: "courses", label: "Courses", single: "Course",
-    columns: [["Code", (r) => r.code], ["Title", (r) => r.title], ["Department", (r) => r.departmentCode], ["Credits", (r) => r.credits], ["Type", (r) => r.courseType], ["Status", (r) => r.status]],
+    columns: [["Code", (r) => r.code], ["Title", (r) => r.title], ["Department", (r) => r.departmentCode], ["Credits", (r) => r.credits], ["Type", (r) => r.courseType], ["Pass first", (r) => r.prerequisiteCode || "—"], ["Status", (r) => r.status]],
     fields: [
       { name: "code", label: "Code *", type: "text" },
       { name: "title", label: "Title *", type: "text" },
       { name: "departmentId", label: "Department *", type: "select", options: (lists) => lists.departments.map((d) => [d.id, `${d.code} · ${d.name}`]) },
       { name: "credits", label: "Credits *", type: "number", step: "0.5" },
       { name: "courseType", label: "Type", type: "select", options: () => [["THEORY", "Theory"], ["LAB", "Lab"], ["PROJECT", "Project"]] },
+      { name: "prerequisiteId", label: "Course to pass first", type: "select", optional: true, options: (lists, record) => lists.courses.filter((c) => c.id !== record?.id).map((c) => [c.id, `${c.code} · ${c.title}`]) },
+      { name: "outcome", label: "What students learn", type: "textarea", wide: true },
       { name: "status", label: "Status", type: "select", options: () => [["ACTIVE", "Active"], ["INACTIVE", "Inactive"]] },
     ],
   },
@@ -90,7 +125,7 @@ const TABS = [
 ];
 
 const loadLists = async () => {
-  const kinds = ["departments", "programs", "sessions", "sections", "courses", "classes"];
+  const kinds = ["campuses", "faculties", "departments", "programs", "sessions", "sections", "courses", "classes"];
   const [lists, teachers] = await Promise.all([Promise.all(kinds.map((kind) => structureApi.list(kind))), teachersApi.list().catch(() => [])]);
   return { ...Object.fromEntries(kinds.map((kind, i) => [kind, lists[i]])), teachers };
 };
@@ -98,12 +133,15 @@ const loadLists = async () => {
 function RecordForm({ tab, record, lists, onClose, onSaved }) {
   const [values, setValues] = useState(() => Object.fromEntries(tab.fields.map((field) => [field.name, record?.[field.name] ?? (field.type === "checkbox" ? false : "")])));
   const set = (name, value) => setValues((previous) => ({ ...previous, [name]: value }));
+  const here = () => navigator.geolocation?.getCurrentPosition(
+    (at) => setValues((previous) => ({ ...previous, lat: at.coords.latitude.toFixed(6), lng: at.coords.longitude.toFixed(6) })),
+    () => window.alert("This device did not give its place."));
   const handleSubmit = async () => {
     const body = {};
     for (const field of tab.fields) {
       if (record && field.fixedAfterCreate) continue;
       const value = values[field.name];
-      body[field.name] = field.type === "number" ? (value === "" ? undefined : Number(value)) : field.optional && value === "" ? null : value;
+      body[field.name] = field.type === "number" ? (value === "" || value === null ? (field.optional ? null : undefined) : Number(value)) : field.optional && value === "" ? null : value;
     }
     if (record) await structureApi.update(tab.kind, record.id, body);
     else await structureApi.create(tab.kind, body);
@@ -123,26 +161,32 @@ function RecordForm({ tab, record, lists, onClose, onSaved }) {
           );
         }
         return (
-          <Field key={field.name} id={id} label={field.label}>
+          <Field key={field.name} id={id} label={field.label} wide={field.wide}>
             {field.type === "select" ? (
               <select id={id} value={values[field.name] ?? ""} disabled={disabled} onChange={(e) => set(field.name, e.target.value)} className={inputClass}>
                 <option value="">{field.optional ? "None" : "Choose..."}</option>
-                {field.options(lists).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {field.options(lists, record).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
+            ) : field.type === "textarea" ? (
+              <textarea id={id} rows={3} maxLength={2000} value={values[field.name] ?? ""} onChange={(e) => set(field.name, e.target.value)} className={inputClass} />
             ) : (
               <input id={id} type={field.type} step={field.step} value={values[field.name] ?? ""} onChange={(e) => set(field.name, e.target.value)} className={inputClass} />
             )}
           </Field>
         );
       })}
+      {tab.kind === "campuses" && (
+        <p className="text-sm text-slate-600 sm:col-span-2">
+          <button type="button" onClick={here} className={linkButton}>Use the place where I am now</button> for the latitude and longitude, or leave both empty.
+        </p>
+      )}
     </FormModal>
   );
 }
 
-function AcademicStructure() {
+function AcademicStructure({ wanted }) {
   const { can, isReady } = useMe();
-  const params = useSearchParams();
-  const [tabKind, setTabKind] = useState(TABS.some((tab) => tab.kind === params.get("tab")) ? params.get("tab") : "departments");
+  const [tabKind, setTabKind] = useState(TABS.some((tab) => tab.kind === wanted) ? wanted : "departments");
   const load = useCallback(() => loadLists(), []);
   const { data: lists, error, isLoading, reload } = useData(load);
   const [modal, setModal] = useState(null);
@@ -170,7 +214,7 @@ function AcademicStructure() {
   return (
     <SystemShell
       title="Academic Structure"
-      subtitle="Departments, programs, sessions, sections, courses and the classes that teach them. Students, attendance and results all build on this."
+      subtitle="Campuses, faculties, departments, programs, sessions, sections, courses and the classes that teach them. Students, attendance and results all build on this."
       actions={can(`${area}.create`) && <button onClick={() => setModal({})} disabled={!lists} className={`${primaryButton} disabled:opacity-50`}>New {tab.single}</button>}
     >
       <div role="tablist" className="flex flex-wrap gap-2 border-b border-slate-200">
@@ -211,10 +255,16 @@ function AcademicStructure() {
   );
 }
 
+// A menu link to another tab opens it even when this page is already open.
+function Opened() {
+  const wanted = useSearchParams().get("tab");
+  return <AcademicStructure key={wanted} wanted={wanted} />;
+}
+
 export default function AcademicStructurePage() {
   return (
     <Suspense fallback={null}>
-      <AcademicStructure />
+      <Opened />
     </Suspense>
   );
 }

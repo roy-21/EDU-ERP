@@ -58,38 +58,43 @@ export const sidebarModules = [
     icon: "🏛️",
     subMenus: [
       {
+        title: "Institution Profile",
+        href: "/admin/institution/profile",
+        notes: ["Division, district, upazila", "Urban / rural / remote", "EIIN, ownership, levels", "Classrooms, labs, computers", "Electricity, internet, water", "Live student & teacher figures", "Saved versions"]
+      },
+      {
+        title: "Reporting Authorities",
+        href: "/admin/institution/authorities",
+        notes: ["Requests from education offices", "Accept, decline or end", "Choose what is shared"]
+      },
+      {
         title: "Academic Structure",
         href: "/admin/institution/academic",
       },
       {
-        title: "(v) Campus Management",
-        href: "/admin/institution/campus",
-        notes: ["Multiple Campus", "Campus Admin", "Campus Code", "Campus Address", "Geo Location"]
+        title: "Campuses",
+        href: "/admin/institution/academic?tab=campuses",
+        notes: ["Several campuses, one main", "Address, phone, person in charge", "Place on the map", "Departments and sections at each"]
       },
       {
-        title: "(vi) Faculty Management",
-        href: "/admin/institution/faculty",
-        notes: ["Science", "Engineering", "Business", "Arts", "Medical", "Law", "Custom Faculty"]
+        title: "Faculties",
+        href: "/admin/institution/academic?tab=faculties",
+        notes: ["Any faculty, with its dean", "Its departments, programs, teachers and students"]
       },
       {
-        title: "(vii) Department Management",
+        title: "Departments",
         href: "/admin/institution/academic?tab=departments",
-        notes: ["Department Code", "Program", "Degree", "Credit", "Duration"]
+        notes: ["Code and name", "Faculty and campus", "Programs, teachers, students"]
       },
       {
-        title: "(viii) Batch Management",
+        title: "Batches & Sections",
         href: "/admin/institution/academic?tab=sections",
-        notes: ["Batch Year", "Semester", "Section", "Shift", "Session"]
+        notes: ["Session and term", "Section, shift and campus", "Capacity and class teacher"]
       },
       {
-        title: "(ix) Section Management",
-        href: "/admin/institution/academic?tab=sections",
-        notes: ["Section Capacity", "Teacher Assign", "Routine", "Room Assign"]
-      },
-      {
-        title: "(x) Course Management",
+        title: "Courses",
         href: "/admin/institution/academic?tab=courses",
-        notes: ["Course Code", "Credit", "Prerequisite", "Teacher", "Syllabus", "Course Outcome"]
+        notes: ["Code, credits and type", "Course to pass first", "What students learn"]
       }
     ]
   },
@@ -106,14 +111,35 @@ export const sidebarModules = [
         notes: ["Admission", "Registration", "Profile", "Guardian", "Documents", "Medical", "Attendance", "Academic Record", "Discipline", "Transfer", "Promotion", "Graduation"]
       },
       {
-        title: "Student ID Management",
+        title: "Admission",
+        href: "/admin/student/admission",
+        notes: ["Admission form", "Duplicate check", "Parents", "Documents", "Permanent Student ID"]
+      },
+      {
+        title: "Admission Form Setup",
+        href: "/admin/student/admission-form",
+        notes: ["Required / optional fields", "Institution's own fields"]
+      },
+      {
+        title: "Transfers",
+        href: "/admin/student/transfer",
+        notes: ["Admit by transfer", "Transfer code", "Access requests", "Transfer certificate"]
+      },
+      {
+        title: "Promotion",
+        href: "/admin/student/promotion",
+        notes: ["Promotion rules", "Promoted / on condition / detained", "Graduation", "Class history"]
+      },
+      {
+        title: "Student ID Cards",
         href: "/admin/student/id-management",
-        notes: ["ID Card", "QR Code", "Barcode", "RFID", "NFC"]
+        requires: "student.manage_cards",
+        notes: ["Card design", "Make and print for a section", "QR code anyone can check", "Barcode, RFID and NFC at the library desk", "Lost and replaced cards"]
       },
       {
         title: "Student Analytics",
         href: "/admin/student/analytics",
-        notes: ["Attendance Trend", "CGPA Trend", "Risk Score", "Performance", "Learning Gap", "Prediction"]
+        notes: ["Attendance by week and month", "CGPA and GPA term by term", "Risk and weak topics", "Teachers see their own students"]
       }
     ]
   },
@@ -131,22 +157,22 @@ export const sidebarModules = [
       {
         title: "Guardian Profiles",
         href: "/admin/guardian/profiles",
-        notes: ["Father/Mother/Guardian Info", "Contact Details", "Occupation & Income", "NID Verification", "Profile Picture"]
+        notes: ["Every guardian, with or without an account", "Contact details", "Children", "Portal activity"]
       },
       {
         title: "Student-Guardian Mapping",
         href: "/admin/guardian/mapping",
-        notes: ["Link Multiple Students", "Primary & Emergency Contact", "Custody Status", "Pickup Permission"]
+        notes: ["Link multiple students", "Primary & emergency contact", "Pickup permission"]
       },
       {
         title: "Guardian Portal Access",
         href: "/admin/guardian/portal-access",
-        notes: ["Login Credentials", "View Academic Results", "Pay Fees Online", "Teacher Communication", "Download Documents"]
+        notes: ["Create accounts", "Send sign-in details", "Turn accounts off or on", "Never signed in"]
       },
       {
         title: "Guardian Communication",
         href: "/admin/guardian/communication",
-        notes: ["SMS Gateway", "Email Notifications", "Meeting Scheduling", "Complaint Box"]
+        notes: ["Messages (portal & email)", "Meeting scheduling & answers", "Complaint box"]
       }
     ]
   },
@@ -165,12 +191,19 @@ export const sidebarModules = [
       {
         title: "Teacher Workload",
         href: "/admin/teacher/workload",
-        notes: ["Course Load", "Class Load", "Exam Duty", "Committee", "Research Work"]
+        requires: "teacher.view_workload",
+        notes: ["Classes, credits and hours a week", "Exam duty and papers to mark", "Leave", "Limits"]
       },
       {
         title: "Teacher Evaluation",
         href: "/admin/teacher/evaluation",
-        notes: ["Student Feedback", "Peer Review", "AI Evaluation", "Performance Report"]
+        requires: "teacher.manage_feedback",
+        notes: ["Students' feedback without names", "Share it with the teachers", "Reviews by a head are in HR"]
+      },
+      {
+        title: "My Work and Feedback",
+        href: "/admin/teacher/mine",
+        notes: ["A teacher's own week, marking and duty", "What their students said"]
       }
     ]
   },
@@ -185,7 +218,8 @@ export const sidebarModules = [
         title: "Attendance Features",
         href: "/admin/attendance/features",
         notes: ["Manual Attendance", "QR Attendance", "RFID", "Biometric", "Face Recognition", "GPS Attendance", "Attendance Report", "Attendance Prediction"]
-      }
+      },
+      { title: "Academic Calendar", href: "/admin/attendance/calendar", notes: ["Holidays", "Exam periods", "Events", "Weekly off days"] }
     ]
   },
   {
@@ -198,7 +232,7 @@ export const sidebarModules = [
       {
         title: "Examination Features",
         href: "/admin/examination",
-        notes: ["Exam Schedule", "Seat Plan", "Marks Entry", "Result Publish", "Transcript", "Tabulation", "Improvement", "Retake", "AI Grade Prediction"]
+        notes: ["Exam timetable", "Seat plan & invigilators", "Marks entry", "Results", "Tabulation sheet", "Transcripts", "Retakes", "Improvements", "Expected grades"]
       }
     ]
   },
@@ -212,7 +246,7 @@ export const sidebarModules = [
       {
         title: "LMS Features",
         href: "/admin/lms",
-        notes: ["Assignment", "Submission", "Rubric", "MCQ", "Coding Assignment", "Auto Grading", "AI Quiz", "Plagiarism"]
+        notes: ["Assignments: files, photos, typed or paper", "Late rules & extra time", "Rubric marking", "Question bank (MCQ, true/false, short)", "Timed quizzes, auto-marked", "Gradebook → exam marks", "AI questions & feedback drafts", "Similarity check", "Coding tasks (planned)"]
       }
     ]
   },
@@ -226,8 +260,11 @@ export const sidebarModules = [
       {
         title: "Classroom Features",
         href: "/admin/classroom",
-        notes: ["🎥 Teacher Content Mgmt", "🔐 Access & Visibility", "👨‍🎓 Student Learning Access", "📊 Progress Tracking", "📝 Assignment & Quiz", "💬 Discussion & Q/A", "🤖 AI Learning Assistant", "📚 Learning Hub Analytics"]
-      }
+        notes: ["Units & lessons (video, file, link, reading)", "Publish & schedule", "Section sharing", "Student progress & at-risk", "Discussion & Q/A", "AI helper from class materials", "AI practice questions & summaries", "Class analytics"]
+      },
+      { title: "Class Routine", href: "/admin/classroom/routine", notes: ["Weekly timetable", "Teacher clash check", "Rooms"] },
+      { title: "Guardian Messages", href: "/admin/classroom/messages", notes: ["Live chat with guardians", "Seen & typing", "Only your students"] },
+      { title: "My Work and Feedback", href: "/admin/teacher/mine", notes: ["For teachers: your week", "Papers to mark", "What students answered"] }
     ]
   },
   {
@@ -237,11 +274,21 @@ export const sidebarModules = [
     isMainModule: true,
     icon: "📚",
     subMenus: [
-      {
-        title: "Library Features",
-        href: "/admin/library",
-        notes: ["Book", "E-book", "Borrow", "Return", "Fine", "QR", "RFID", "Digital Repository"]
-      }
+      { title: "Library Overview", href: "/admin/library", notes: ["Today's numbers", "Rules", "Reminders"] },
+      { title: "Circulation Desk", href: "/admin/library/desk", notes: ["Scan to lend", "Scan to return", "Reader card"] },
+      { title: "Catalogue", href: "/admin/library/books", notes: ["Book", "Copies", "Accession no.", "Import", "ISBN lookup"] },
+      { title: "Shelves & Lockers", href: "/admin/library/locations", notes: ["Room", "Shelf", "Locker", "What is where"] },
+      { title: "Loans", href: "/admin/library/transactions", notes: ["Borrow", "Return", "Renew", "Damaged", "Lost"] },
+      { title: "Reservations", href: "/admin/library/holds", notes: ["Queue", "Ready to collect"] },
+      { title: "Fines", href: "/admin/library/fines", notes: ["Fine", "Waive", "Fee account"] },
+      { title: "E-books", href: "/admin/library/ebooks", notes: ["E-book", "Upload", "Licensed lending"] },
+      { title: "Digital Repository", href: "/admin/library/repository", notes: ["Theses", "Papers", "Review", "Open access", "OAI-PMH"] },
+      { title: "All Institutions", href: "/admin/library/platform", notes: ["Public e-books", "Shared catalogues", "My shelf", "Ratings"] },
+      { title: "Reviews", href: "/admin/library/reviews", notes: ["Ratings", "Reviews", "Hide"] },
+      { title: "QR & RFID", href: "/admin/library/qr-rfid", notes: ["QR", "RFID", "Labels", "Cards", "Gate"] },
+      { title: "Stock Check", href: "/admin/library/stock", notes: ["Shelf scan", "Missing"] },
+      { title: "Reports", href: "/admin/library/reports", notes: ["Circulation", "Readers", "Buy more"] },
+      { title: "My Library", href: "/admin/library/my", notes: ["My loans", "Reserve", "Card"] }
     ]
   },
   {
@@ -266,10 +313,15 @@ export const sidebarModules = [
     icon: "🏅",
     subMenus: [
       {
-        title: "Scholarship Features",
+        title: "Overview",
         href: "/admin/scholarship",
-        notes: ["Merit Scholarship", "Need Based", "Government", "NGO", "Sponsor", "Approval Workflow"]
-      }
+        notes: ["Open now, waiting, given", "Waivers and payments"]
+      },
+      { title: "Scholarships Offered", href: "/admin/scholarship/programs", notes: ["Merit, need, government, NGO, sponsored", "Places, dates and rules"] },
+      { title: "Who Qualifies", href: "/admin/scholarship/eligibility", notes: ["CGPA, attendance, income", "Best results first"] },
+      { title: "Applications", href: "/admin/scholarship/applications", notes: ["From the portal", "Decided by the committee"] },
+      { title: "Awards & Payments", href: "/admin/scholarship/disbursements", notes: ["Running waivers on new fees", "Stipends paid"] },
+      { title: "Sponsors", href: "/admin/scholarship/sponsors", notes: ["Money received, used and left"] }
     ]
   },
   {
@@ -280,10 +332,21 @@ export const sidebarModules = [
     icon: "📄",
     subMenus: [
       {
-        title: "Application Features",
+        title: "Applications & Signatures",
         href: "/admin/application",
-        notes: ["Leave", "Transcript", "Certificate", "ID Card", "Hostel", "Scholarship", "Objection", "Approval"]
-      }
+        notes: ["Waiting for my signature", "My applications", "Signature flows"]
+      },
+      {
+        title: "Leave Applications",
+        href: "/admin/application/leave",
+        notes: ["Student leave", "Staff & teacher leave", "AI Assistant responsible person leave"]
+      },
+      { title: "Transcript Requests", href: "/admin/application/transcript", notes: ["Applied in the student portal", "Signatures, decision, issue"] },
+      { title: "Certificate Requests", href: "/admin/application/certificate", notes: ["Character, studentship, completion"] },
+      { title: "ID Card Requests", href: "/admin/application/id-card", notes: ["New, lost, damaged"] },
+      { title: "Hostel Seat Applications", href: "/admin/application/hostel", notes: ["Decided by the hostel"] },
+      { title: "Scholarship Applications", href: "/admin/application/scholarship", notes: ["With supporting documents"] },
+      { title: "Grievances & Objections", href: "/admin/application/objection", notes: ["Grievance cell"] }
     ]
   },
   {
@@ -293,11 +356,14 @@ export const sidebarModules = [
     isMainModule: true,
     icon: "⚠️",
     subMenus: [
-      {
-        title: "Objection Features",
-        href: "/admin/objection",
-        notes: ["Result Challenge", "Attendance Challenge", "Payment Issue", "Complaint", "Appeal", "Resolution", "(New) Auto-generated notices from AI Voice Call"]
-      }
+      { title: "Overview", href: "/admin/objection", notes: ["Open and overdue by kind", "Due first", "Response times"] },
+      { title: "Result Challenges", href: "/admin/objection/result-challenge", notes: ["Released marks, within 30 days", "Mark then and now"] },
+      { title: "Attendance Challenges", href: "/admin/objection/attendance-challenge", notes: ["Correct the register from the case"] },
+      { title: "Payment Issues", href: "/admin/objection/payment-issue", notes: ["Transaction ID looked up in the books"] },
+      { title: "Complaints", href: "/admin/objection/complaint", notes: ["From guardians and students", "Reply", "Assign", "Resolve"] },
+      { title: "Appeals", href: "/admin/objection/appeal", notes: ["Once, within 30 days", "Decided by someone else"] },
+      { title: "Resolution Centre", href: "/admin/objection/resolution", notes: ["Every open case by due date"] },
+      { title: "AI Voice Notices", href: "/admin/objection/ai-notices", notes: ["Cases opened during voice calls"] }
     ]
   },
   {
@@ -308,10 +374,16 @@ export const sidebarModules = [
     icon: "🗳️",
     subMenus: [
       {
-        title: "Voting Features",
+        title: "Overview",
         href: "/admin/voting",
-        notes: ["Student Election", "Teacher Election", "Survey", "Referendum", "Anonymous Vote", "Result Analytics"]
-      }
+        notes: ["Open now", "Turnout", "Your own votes"]
+      },
+      { title: "Student Elections", href: "/admin/voting/student-election", notes: ["Posts and candidates", "Voter list", "Secret papers"] },
+      { title: "Teacher Elections", href: "/admin/voting/teacher-election", notes: ["Committees and awards"] },
+      { title: "Referendums", href: "/admin/voting/referendum", notes: ["Share and turnout needed"] },
+      { title: "Surveys", href: "/admin/voting/survey", notes: ["Choose, rate or write", "Secret or with names"] },
+      { title: "Secret Votes", href: "/admin/voting/anonymous-vote", notes: ["What secret means"] },
+      { title: "Results", href: "/admin/voting/result-analytics", notes: ["Count", "Publish to voters", "Print"] }
     ]
   },
   {
@@ -321,11 +393,9 @@ export const sidebarModules = [
     isMainModule: true,
     icon: "🔬",
     subMenus: [
-      {
-        title: "Research Features",
-        href: "/admin/research",
-        notes: ["Publication", "Conference", "Patent", "Research Grant", "Research Group", "Citation"]
-      }
+      { title: "Research Papers", href: "/admin/research", notes: ["Submit", "Read", "Public link", "My public page"] },
+      { title: "Moderation", href: "/admin/research/moderation", notes: ["Hide", "Delete"] },
+      { title: "Access", href: "/admin/research/access", notes: ["May post", "May read", "Block"] }
     ]
   },
   {
@@ -338,8 +408,12 @@ export const sidebarModules = [
       {
         title: "HR Features",
         href: "/admin/hr",
-        notes: ["Employee", "Payroll", "Leave", "Attendance", "Promotion", "Recruitment", "Performance"]
-      }
+        notes: ["Employee", "Payroll", "Leave"]
+      },
+      { title: "Staff Attendance", href: "/admin/hr/attendance", notes: ["Day register", "Month sheet"] },
+      { title: "Performance Reviews", href: "/admin/hr/performance" },
+      { title: "Promotions & Pay Rises", href: "/admin/hr/promotion" },
+      { title: "Recruitment", href: "/admin/hr/recruitment", notes: ["Vacancies", "Public careers page", "Hiring"] }
     ]
   },
   {
@@ -387,8 +461,15 @@ export const sidebarModules = [
       {
         title: "Transport Features",
         href: "/admin/transport",
-        notes: ["Bus", "Route", "Driver", "GPS", "Tracking", "Student Pass"]
-      }
+        notes: ["On the road now", "Papers that end soon"]
+      },
+      { title: "Buses on the Road", href: "/admin/transport/tracking", notes: ["Where each bus is", "Who got on"] },
+      { title: "Bus Passes", href: "/admin/transport/passes", notes: ["Requests", "QR code", "Fee"] },
+      { title: "Routes", href: "/admin/transport/routes", notes: ["Stops and times", "Fares"] },
+      { title: "Buses", href: "/admin/transport/buses" },
+      { title: "Drivers", href: "/admin/transport/drivers" },
+      { title: "GPS Devices", href: "/admin/transport/gps" },
+      { title: "Drive", href: "/admin/transport/drive", notes: ["For drivers: start a trip, scan passes"] }
     ]
   },
   {
@@ -429,7 +510,7 @@ export const sidebarModules = [
       {
         title: "Certificate Features",
         href: "/admin/certificate",
-        notes: ["Certificate Template", "Digital Signature", "QR Verification", "Online Verification"]
+        notes: ["Templates with a live preview", "Make for a whole section, or from an approved request", "Signatories sign with their own account", "QR code and public check", "Revoke a certificate"]
       }
     ]
   },
@@ -443,7 +524,7 @@ export const sidebarModules = [
       {
         title: "Document Features",
         href: "/admin/document",
-        notes: ["Student Document", "Teacher Document", "Department File", "Version Control", "Digital Archive"]
+        notes: ["Student and teacher documents", "Department and office files", "Every version kept", "Share with the student or teacher", "Expiry dates", "Archive"]
       }
     ]
   },
@@ -455,10 +536,19 @@ export const sidebarModules = [
     icon: "🧠",
     subMenus: [
       {
-        title: "AI Analytics Features",
+        title: "Overview",
         href: "/admin/ai-analytics",
-        notes: ["Grade Prediction", "Risk Score", "Dropout Prediction", "Attendance Prediction", "Learning Gap", "Teacher Analytics", "Department Analytics", "University Analytics", "Recommendation", "Natural Language Query"]
-      }
+        notes: ["What to do next"]
+      },
+      { title: "Early Warning", href: "/admin/ai-analytics/risk-score", notes: ["Students slipping away", "Reasons"] },
+      { title: "Attendance Ahead", href: "/admin/ai-analytics/attendance-prediction", notes: ["Next class days", "Who misses the line"] },
+      { title: "Results Ahead", href: "/admin/ai-analytics/grade-prediction", notes: ["Expected result", "Range"] },
+      { title: "Learning Gaps", href: "/admin/ai-analytics/learning-gap", notes: ["Weak topics", "Who needs help"] },
+      { title: "What to Do Next", href: "/admin/ai-analytics/recommendation", notes: ["Advice", "Its rules"] },
+      { title: "Ask a Question", href: "/admin/ai-analytics/natural-language-query", notes: ["Bangla or English"] },
+      { title: "Teachers", href: "/admin/ai-analytics/teacher-analytics", notes: ["Load", "Results"] },
+      { title: "Departments", href: "/admin/ai-analytics/department-analytics", notes: ["Side by side"] },
+      { title: "Whole Institution", href: "/admin/ai-analytics/university-analytics", notes: ["Months", "Years"] }
     ]
   },
   {
@@ -469,10 +559,18 @@ export const sidebarModules = [
     icon: "📈",
     subMenus: [
       {
-        title: "Report Features",
+        title: "Dashboard",
         href: "/admin/reports",
-        notes: ["Student Report", "Teacher Report", "Department Report", "Finance Report", "Attendance Report", "Admission Report", "Custom Report Builder", "Excel", "PDF", "CSV", "Power BI Integration"]
-      }
+        notes: ["Charts", "Kept reports"]
+      },
+      { title: "Student Reports", href: "/admin/reports/student-report", notes: ["Lists", "Results"] },
+      { title: "Teacher Reports", href: "/admin/reports/teacher-report", notes: ["Classes", "Attendance in class"] },
+      { title: "Department Reports", href: "/admin/reports/department-report", notes: ["Side by side"] },
+      { title: "Attendance Reports", href: "/admin/reports/attendance-report", notes: ["Section", "Month", "Student"] },
+      { title: "Admission Reports", href: "/admin/reports/admission-report", notes: ["Month", "Year"] },
+      { title: "Finance Reports", href: "/admin/reports/finance-report", notes: ["Received", "Unpaid", "Payroll"] },
+      { title: "Make a Report", href: "/admin/reports/custom-report-builder", notes: ["Columns", "Groups", "Excel", "CSV", "PDF"] },
+      { title: "Power BI", href: "/admin/reports/power-bi", notes: ["Data address"] }
     ]
   },
   {
@@ -483,10 +581,19 @@ export const sidebarModules = [
     icon: "🔔",
     subMenus: [
       {
-        title: "Notification Features",
+        title: "Messages",
         href: "/admin/notification",
-        notes: ["SMS", "Email", "WhatsApp", "Push Notification", "Telegram", "Scheduled Notification", "AI Alert", "(New) Voice Call Routing Alert"]
-      }
+        notes: ["All channels", "What became of each"]
+      },
+      { title: "Write a Message", href: "/admin/notification/send", notes: ["Now", "Later", "Every week"] },
+      { title: "Planned Messages", href: "/admin/notification/scheduled", notes: ["Stop", "Repeating"] },
+      { title: "Automatic Alerts", href: "/admin/notification/ai-alert", notes: ["Attendance", "Work not handed in", "Early warning"] },
+      { title: "Email", href: "/admin/notification/email", notes: ["State", "Test"] },
+      { title: "SMS", href: "/admin/notification/sms", notes: ["State", "Test"] },
+      { title: "Browser", href: "/admin/notification/push", notes: ["Phones and computers"] },
+      { title: "Telegram", href: "/admin/notification/telegram", notes: ["Your own bot"] },
+      { title: "WhatsApp", href: "/admin/notification/whatsapp", notes: ["WhatsApp Business"] },
+      { title: "Callers to Ring Back", href: "/admin/voice-ai/routing/callbacks", notes: ["From the voice assistant"] }
     ]
   },
   {
@@ -497,10 +604,13 @@ export const sidebarModules = [
     icon: "🔗",
     subMenus: [
       {
-        title: "API Features",
+        title: "Connections",
         href: "/admin/api",
-        notes: ["REST API", "GraphQL", "Webhook", "ERP Integration", "Payment Gateway", "SMS Gateway", "Google Workspace", "Microsoft 365", "(New) Voice Gateway Integration (Twilio/Vonage)"]
-      }
+        notes: ["What CERIMS is connected to", "What went through in 30 days"]
+      },
+      { title: "Online Payment (bKash)", href: "/admin/api/payment-gateway", notes: ["bKash set-up", "Payments"] },
+      { title: "Email & SMS", href: "/admin/api/messages", notes: ["Sent", "Failed"] },
+      { title: "REST API", href: "/admin/api/rest-api", notes: ["Addresses", "Requests"] }
     ]
   },
   {
@@ -511,10 +621,14 @@ export const sidebarModules = [
     icon: "🔒",
     subMenus: [
       {
-        title: "Security Features",
+        title: "Security Overview",
         href: "/admin/settings/security",
-        notes: ["2FA", "Login History", "Device Tracking", "Audit Log", "IP Restriction", "Encryption", "Backup", "Recovery"]
-      }
+        notes: ["What needs a look", "Account checks", "Server checks"]
+      },
+      { title: "Accounts", href: "/admin/settings/security?tab=people", notes: ["Two-step sign-in", "Locked accounts", "Sign out everywhere"] },
+      { title: "Sign-ins", href: "/admin/settings/security?tab=sign-ins", notes: ["Device", "IP address", "Failed tries"] },
+      { title: "Activity Log", href: "/admin/settings/security?tab=activity", notes: ["Who did what"] },
+      { title: "My Account", href: "/admin/account", notes: ["Where I get messages", "My two-step sign-in", "Recovery codes"] }
     ]
   },
   {
@@ -524,11 +638,16 @@ export const sidebarModules = [
     isMainModule: true,
     icon: "👇",
     subMenus: [
-      {
-        title: "Monitoring Features",
-        href: "/admin/monitoring",
-        notes: ["Server Health", "Database Health", "Queue", "Cron Job", "Storage", "Cache", "API Monitoring", "Error Log"]
-      }
+      { title: "Overview", href: "/admin/monitoring", notes: ["Services", "Incidents", "What needs a look"] },
+      { title: "Server Health", href: "/admin/monitoring/server-health", notes: ["Processor", "Memory", "Disk"] },
+      { title: "Database Health", href: "/admin/monitoring/database-health", notes: ["Connections", "Size", "Largest tables"] },
+      { title: "Backups", href: "/admin/monitoring/backups", notes: ["Daily backup", "Last good copy", "Back up now"] },
+      { title: "Queues", href: "/admin/monitoring/queue", notes: ["Emails", "Documents", "AI work"] },
+      { title: "Background Jobs", href: "/admin/monitoring/cron-jobs", notes: ["Cron Job", "Last run", "Failures"] },
+      { title: "Storage", href: "/admin/monitoring/storage", notes: ["Uploaded files", "Disk space"] },
+      { title: "Cache", href: "/admin/monitoring/cache", notes: ["Database memory"] },
+      { title: "API Monitoring", href: "/admin/monitoring/api-monitoring", notes: ["Requests", "Speed"] },
+      { title: "Error Log", href: "/admin/monitoring/error-logs", notes: ["Failed requests", "Failed jobs"] }
     ]
   },
   {
@@ -538,11 +657,13 @@ export const sidebarModules = [
     isMainModule: true,
     icon: "⚡",
     subMenus: [
-      {
-        title: "Workflow Features",
-        href: "/admin/workflow",
-        notes: ["Approval Workflow", "Admission Workflow", "Leave Workflow", "Payment Workflow", "Certificate Workflow", "Automation Rules"]
-      }
+      { title: "Overview", href: "/admin/workflow", notes: ["What is waiting", "What is late", "Time to a decision"] },
+      { title: "Approval Workflow", href: "/admin/workflow/approval-workflow", notes: ["Design your own"] },
+      { title: "Admission Workflow", href: "/admin/workflow/admission-workflow", notes: ["Approval first"] },
+      { title: "Leave Workflow", href: "/admin/workflow/leave-workflow", notes: ["Staff", "Students"] },
+      { title: "Payment Workflow", href: "/admin/workflow/payment-workflow", notes: ["Waiver", "Cancel", "Reverse"] },
+      { title: "Certificate Workflow", href: "/admin/workflow/certificate-workflow", notes: ["Certificate", "Transcript", "ID card"] },
+      { title: "Automation Rules", href: "/admin/workflow/automation-rules", notes: ["When this, do that"] }
     ]
   },
   {
@@ -553,10 +674,14 @@ export const sidebarModules = [
     icon: "🔄",
     subMenus: [
       {
-        title: "Import/Export Features",
+        title: "Overview",
         href: "/admin/import-export",
-        notes: ["Excel Import", "CSV Import", "Bulk Update", "Bulk Delete", "Bulk Promotion", "Bulk Assignment"]
-      }
+        notes: ["Earlier files"]
+      },
+      { title: "Add from a File", href: "/admin/import-export/csv-import", notes: ["Excel", "CSV"] },
+      { title: "Change Many Records", href: "/admin/import-export/bulk-update", notes: ["Sheet", "Student status"] },
+      { title: "Assign Many at Once", href: "/admin/import-export/bulk-assignment", notes: ["Sections", "Classes"] },
+      { title: "Delete Many Records", href: "/admin/import-export/bulk-delete", notes: ["Unused records"] }
     ]
   },
   {
@@ -572,8 +697,8 @@ export const sidebarModules = [
         requiresRole: ["ADMIN", "SUPER_ADMIN"],
       },
       {
-        title: "General Settings",
-        href: "/admin/settings/general",
+        title: "All Settings",
+        href: "/admin/settings",
         notes: ["Institution Profile", "Academic Calendar", "Timezone", "Language", "Theme", "Branding", "Logo", "SMTP", "SMS Gateway", "Payment Gateway", "Backup"]
       }
     ]
@@ -588,7 +713,7 @@ export const sidebarModules = [
       {
         title: "🏠 Assistant Home",
         href: "/admin/voice-ai",
-        notes: ["Answers from your own uploaded documents (PDF, Word, text) and admin-approved answers", "Live answers from the ERP: meals, menu, attendance, results, dues", "Unknown questions forwarded to the responsible person by SMS / email", "Admin reviews every answer before the AI learns it", "Read-only: it can never change a record"]
+        notes: ["Answers from your own uploaded documents (PDF, Word, text) and admin-approved answers", "Live answers from CERIMS records: meals, menu, attendance, results, dues", "Unknown questions forwarded to the responsible person by SMS / email", "Admin reviews every answer before the AI learns it", "Read-only: it can never change a record"]
       },
       {
         title: "📊 Assistant Analytics",
@@ -627,32 +752,32 @@ export const sidebarModules = [
         notes: ["Website voice calls with transcripts", "Speech recognition and voice run on your own server"]
       },
       {
-        title: "📞 Dual-Channel Call Support",
+        title: "📲 Call-back Requests",
+        href: "/admin/voice-ai/routing/callbacks",
+        requires: "voice-ai.manage_callbacks",
+        notes: ["Callers who asked the phone assistant for a person", "Ring them back and record each try"]
+      },
+      {
+        title: "📞 Phone and Website Calls",
         href: "/admin/voice-ai/channels",
-        notes: ["Phone Number (SIP / Twilio / Vonage Integration)", "Website Voice Widget (WebRTC Click-to-Call Button)"]
-      },
+        requires: "voice-ai.view_analytics",
+        notes: ["How people can talk to the assistant", "What is connected now"]
+      }
+    ]
+  },
+  {
+    id: 33,
+    title: "33. Regional & National Oversight",
+    moduleId: "oversight",
+    isMainModule: true,
+    icon: "🏛️",
+    forKinds: ["AUTHORITY"],
+    subMenus: [
       {
-        title: "🤖 AI Conversational Engine",
-        href: "/admin/voice-ai/engine",
-        notes: ["AI Will Talk to the Caller (Natural Voice - Text-to-Speech)", "Understand Caller's Voice (Speech-to-Text / NLP)", "Custom AI Training (Institution specific rules & FAQ)"]
-      },
-      {
-        title: "🚨 Auto Objection & Complaint Detection",
-        href: "/admin/voice-ai/objection-detect",
-        notes: ["If caller raises any objection/complaint, AI will detect it automatically", "Auto-generate a formal Notice/Ticket", "Auto-send that notice to the specific Teacher, HOD, or Admin responsible"]
-      },
-      {
-        title: "🔔 Specific Person Routing & Notification",
-        href: "/admin/voice-ai/routing",
-        notes: ["If the caller wants to speak to a specific person (e.g., 'I want to talk to Mr. X')", "AI will send an instant notification to Mr. X (via SMS, Email, Push, or Panel Alert)", "Option for Call Transfer (if the person is available)", "Option for Call Back Scheduling (if the person is busy)"]
-      },
-      {
-        title: "📊 Call Logs & Admin Control",
-        href: "/admin/voice-ai/logs",
-        notes: ["Call Recording & Transcription (Save as text)", "Call Analytics (Total calls, objection ratio, peak hours)", "AI Voice Customization (Male/Female voice, Tone, Language)"]
+        title: "Linked Institutions",
+        href: "/admin/oversight",
+        notes: ["Dashboard: totals by area, urban vs rural", "Smart Resource Allocator (MCDA: SAW / TOPSIS)", "Teacher-need forecast", "Institutions in your area", "Ask to link (they decide)", "What each one shares", "Totals only, never a person"]
       }
     ]
   }
 ];
-
-

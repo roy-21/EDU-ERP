@@ -1,7 +1,6 @@
-
-import WorkflowList from "../_components/WorkflowList";
-import { workflowPages } from "../_components/workflowData";
+import GroupPage from "../_components/GroupPage";
 
 export default function CertificateWorkflowPage() {
-  return <WorkflowList config={workflowPages.certificate} />;
+  return <GroupPage group="CERTIFICATE" title="Certificate Workflow" subtitle="Transcripts, certificates and ID cards that students ask for."
+    intro="After approval the office marks each one issued in Application Management." />;
 }

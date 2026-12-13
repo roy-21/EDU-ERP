@@ -1,541 +1,258 @@
 "use client";
-import { useState } from "react";
 
-const mockHalls = [
-  { id: 1, name: "Hall A", rows: 10, cols: 12, capacity: 120 },
-  { id: 2, name: "Hall B", rows: 8, cols: 10, capacity: 80 },
-  { id: 3, name: "Hall C", rows: 6, cols: 8, capacity: 48 },
-];
+import Link from "next/link";
+import { useCallback, useState } from "react";
+import { teachersApi } from "@/lib/academicsApi";
+import { examinationApi } from "@/lib/examinationApi";
+import { escapeHtml, printPage, tableHtml } from "@/lib/paper";
+import { useMe } from "@/lib/useMe";
+import { Published, dayLabel, examCrumbs, useExamChoice } from "@/components/erp/ExamParts";
+import { DataTable, ErrorBanner, FormModal, NoAccess, SystemShell, TextField, dangerButton, friendlyError, linkButton, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 
-const mockStudents = [
-  { id: "STU-001", name: "Imran Ahmed", course: "CSE-101" },
-  { id: "STU-002", name: "Susmita Das", course: "CSE-101" },
-  { id: "STU-003", name: "Rahim Uddin", course: "CSE-101" },
-  { id: "STU-004", name: "Karim Hossain", course: "CSE-101" },
-  { id: "STU-005", name: "Fatima Begum", course: "CSE-102" },
-  { id: "STU-006", name: "Nasir Khan", course: "CSE-102" },
-  { id: "STU-007", name: "Priya Sharma", course: "CSE-101" },
-  { id: "STU-008", name: "Arif Islam", course: "CSE-102" },
-  { id: "STU-009", name: "Rina Akter", course: "CSE-101" },
-  { id: "STU-010", name: "Tanvir Hasan", course: "CSE-102" },
-];
+const SHADES = ["bg-blue-50 border-blue-300", "bg-amber-50 border-amber-300", "bg-emerald-50 border-emerald-300", "bg-purple-50 border-purple-300", "bg-rose-50 border-rose-300", "bg-slate-100 border-slate-400"];
+const range = (count) => Array.from({ length: count }, (_, index) => index + 1);
+const loadTeachers = () => teachersApi.list({ status: "ACTIVE" });
 
-export default function SeatPlanPage() {
-  const [selectedHall, setSelectedHall] = useState(mockHalls[0]);
-  const [seatAssignments, setSeatAssignments] = useState({
-    "0-0": "STU-001",
-    "0-1": "STU-002",
-    "0-2": "STU-003",
-    "1-0": "STU-004",
-    "1-1": "STU-005",
-    "2-0": "STU-006",
-  });
-  const [draggingStudent, setDraggingStudent] = useState(null);
-  const [selectedCourse, setSelectedCourse] = useState("all");
-  const [showExportModal, setShowExportModal] = useState(false);
-  const [examInfo, setExamInfo] = useState({
-    examName: "Final Exam - Fall 2023",
-    date: "2024-01-15",
-    time: "10:00 AM - 1:00 PM"
-  });
-
-  const courses = ["all", ...new Set(mockStudents.map(s => s.course))];
-
-  const filteredStudents = selectedCourse === "all"
-    ? mockStudents
-    : mockStudents.filter(s => s.course === selectedCourse);
-
-  const getStudentById = (id) => mockStudents.find(s => s.id === id);
-
-  const handleDragStart = (studentId) => {
-    setDraggingStudent(studentId);
+function RoomForm({ room, onClose, onSaved }) {
+  const [form, setForm] = useState({ name: room?.name || "", building: room?.building || "", rows: String(room?.rows || 6), columns: String(room?.columns || 5), isActive: room?.isActive !== false });
+  const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
+  const submit = async () => {
+    await examinationApi.saveRoom(room?.id, { ...form, rows: Number(form.rows), columns: Number(form.columns) });
+    onSaved(`${form.name} saved.`);
   };
-
-  const handleDragEnd = () => {
-    setDraggingStudent(null);
-  };
-
-  const handleDrop = (row, col) => {
-    if (draggingStudent) {
-      const key = `${row}-${col}`;
-      const newAssignments = { ...seatAssignments };
-      Object.keys(newAssignments).forEach(k => {
-        if (newAssignments[k] === draggingStudent) delete newAssignments[k];
-      });
-      newAssignments[key] = draggingStudent;
-      setSeatAssignments(newAssignments);
-      setDraggingStudent(null);
-    }
-  };
-
-  const removeSeatAssignment = (key) => {
-    const newAssignments = { ...seatAssignments };
-    delete newAssignments[key];
-    setSeatAssignments(newAssignments);
-  };
-
-  const autoAssign = () => {
-    const newAssignments = { ...seatAssignments };
-    let studentIndex = 0;
-    const unassignedStudents = mockStudents.filter(
-      s => !Object.values(seatAssignments).includes(s.id)
-    );
-
-    for (let row = 0; row < selectedHall.rows && studentIndex < unassignedStudents.length; row++) {
-      for (let col = 0; col < selectedHall.cols && studentIndex < unassignedStudents.length; col++) {
-        const key = `${row}-${col}`;
-        if (!newAssignments[key]) {
-          newAssignments[key] = unassignedStudents[studentIndex].id;
-          studentIndex++;
-        }
-      }
-    }
-    setSeatAssignments(newAssignments);
-  };
-
-  const clearAll = () => {
-    setSeatAssignments({});
-  };
-
-  const shuffleSeats = () => {
-    const assignedStudents = Object.values(seatAssignments);
-    const shuffled = [...assignedStudents].sort(() => Math.random() - 0.5);
-    const keys = Object.keys(seatAssignments);
-    const newAssignments = {};
-    keys.forEach((key, index) => {
-      newAssignments[key] = shuffled[index];
-    });
-    setSeatAssignments(newAssignments);
-  };
-
-  const swapStudents = (key1, key2) => {
-    const newAssignments = { ...seatAssignments };
-    const temp = newAssignments[key1];
-    newAssignments[key1] = newAssignments[key2];
-    newAssignments[key2] = temp;
-    setSeatAssignments(newAssignments);
-  };
-
-  const assignedCount = Object.keys(seatAssignments).length;
-  const emptyCount = selectedHall.capacity - assignedCount;
-  const unassignedStudents = mockStudents.filter(
-    s => !Object.values(seatAssignments).includes(s.id)
+  return (
+    <FormModal title={room ? `Change ${room.name}` : "Add an exam room"} onSubmit={submit} onClose={onClose}>
+      <TextField id="room-name" label="Name * (e.g. Room 301)" value={form.name} maxLength={60} onChange={set("name")} />
+      <TextField id="room-building" label="Building" value={form.building} maxLength={100} onChange={set("building")} />
+      <TextField id="room-rows" label="Rows of benches *" type="number" min="1" max="40" value={form.rows} onChange={set("rows")} />
+      <TextField id="room-columns" label="Seats in a row *" type="number" min="1" max="30" value={form.columns} onChange={set("columns")} />
+      <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-2"><input type="checkbox" checked={form.isActive} onChange={(e) => set("isActive")(e.target.checked)} /> In use for exams</label>
+      <p className="text-sm text-slate-600 sm:col-span-2">{Number(form.rows) * Number(form.columns) || 0} seats.</p>
+    </FormModal>
   );
+}
+
+function Rooms({ canManage, onChanged }) {
+  const { data, error, isLoading, reload } = useData(examinationApi.rooms);
+  const [modal, setModal] = useState(null);
+  const [problem, setProblem] = useState("");
+  const remove = async (room) => {
+    if (!window.confirm(`Delete ${room.name}?`)) return;
+    setProblem("");
+    try {
+      await examinationApi.deleteRoom(room.id);
+      reload();
+      onChanged();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    }
+  };
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white">
+      <div className="flex items-center justify-between gap-2 p-4">
+        <h2 className="font-bold text-slate-800">Exam rooms</h2>
+        {canManage && <button onClick={() => setModal({})} className={secondaryButton}>Add room</button>}
+      </div>
+      <ErrorBanner message={error || problem} onDismiss={problem ? () => setProblem("") : undefined} />
+      <DataTable columns={["Room", "Building", "Rows × seats", "Seats", "State", "Actions"]} isLoading={isLoading} hasRows={(data || []).length > 0} emptyMessage="No exam rooms yet. Add the first one." minWidth="min-w-[560px]">
+        {(data || []).map((room) => (
+          <tr key={room.id} className="border-b border-slate-100">
+            <td className="px-4 py-2 font-medium text-slate-800">{room.name}</td>
+            <td className="px-4 py-2 text-slate-600">{room.building || "—"}</td>
+            <td className="px-4 py-2 text-slate-600">{room.rows} × {room.columns}</td>
+            <td className="px-4 py-2 text-slate-600">{room.seats}</td>
+            <td className="px-4 py-2 text-slate-600">{room.isActive ? "In use" : "Off"}</td>
+            <td className="px-4 py-2">{canManage && <span className="flex gap-3"><button onClick={() => setModal({ room })} aria-label={`Change ${room.name}`} className={linkButton}>Change</button><button onClick={() => remove(room)} aria-label={`Delete ${room.name}`} className={dangerButton}>Delete</button></span>}</td>
+          </tr>
+        ))}
+      </DataTable>
+      {modal && <RoomForm room={modal.room} onClose={() => setModal(null)} onSaved={() => { setModal(null); reload(); onChanged(); }} />}
+    </section>
+  );
+}
+
+function Invigilators({ examId, sitting, room, onClose, onSaved }) {
+  const { data: teachers, error } = useData(loadTeachers);
+  const [chosen, setChosen] = useState(room.invigilators.map((item) => item.id));
+  const submit = async () => {
+    await examinationApi.saveInvigilators(examId, { date: sitting.date, startsAt: sitting.startsAt, roomId: room.id, teacherIds: chosen });
+    onSaved(`Invigilators of ${room.name} saved.`);
+  };
+  return (
+    <FormModal title={`Invigilators of ${room.name}`} onSubmit={submit} onClose={onClose}>
+      <div className="max-h-72 space-y-1 overflow-y-auto sm:col-span-2">
+        {!teachers && <p className="text-sm text-slate-500">{error || "Loading..."}</p>}
+        {(teachers || []).map((item) => (
+          <label key={item.id} className="flex items-center gap-2 rounded px-2 py-1 text-sm text-slate-700 hover:bg-slate-50">
+            <input type="checkbox" checked={chosen.includes(item.id)} onChange={(e) => setChosen(e.target.checked ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))} />
+            {item.fullName} <span className="text-slate-500">{item.employeeNo}</span>
+          </label>
+        ))}
+      </div>
+    </FormModal>
+  );
+}
+
+// One room drawn as it stands: the board is at the top.
+function RoomPlan({ room, shadeOf, canManage, onWatch }) {
+  const at = new Map(room.taken.map((seat) => [`${seat.row}|${seat.column}`, seat]));
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="font-bold text-slate-800">{room.name}{room.building ? `, ${room.building}` : ""}</h3>
+          <p className="text-sm text-slate-600">{room.taken.length} of {room.seats} seats taken · Invigilators: {room.invigilators.map((item) => item.name).join(", ") || "none yet"}</p>
+        </div>
+        {canManage && <button onClick={onWatch} className={secondaryButton}>Invigilators</button>}
+      </div>
+      <div className="overflow-x-auto">
+        <p className="mb-2 min-w-max rounded bg-slate-100 py-1 text-center text-xs text-slate-600">Board</p>
+        <div className="grid min-w-max gap-1" style={{ gridTemplateColumns: `repeat(${room.columns}, minmax(6.5rem, 1fr))` }}>
+          {range(room.rows).flatMap((row) => range(room.columns).map((column) => {
+            const seat = at.get(`${row}|${column}`);
+            return seat ? (
+              <div key={`${row}|${column}`} title={`${seat.fullName}, row ${row}, seat ${column}`} className={`rounded border px-2 py-1 text-xs ${shadeOf(seat.courseCode)}`}>
+                <p className="truncate font-medium text-slate-900">{seat.studentNo}</p>
+                <p className="truncate text-slate-700">{seat.fullName}</p>
+                <p className="text-slate-600">{seat.courseCode} · {row}/{column}</p>
+              </div>
+            ) : <div key={`${row}|${column}`} className="rounded border border-dashed border-slate-200 px-2 py-3 text-center text-xs text-slate-400">empty</div>;
+          }))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Sitting({ examId, examName, sitting, canManage, onChanged }) {
+  const { date, startsAt } = sitting;
+  const load = useCallback(() => examinationApi.seats(examId, date, startsAt), [examId, date, startsAt]);
+  const { data, error, reload } = useData(load);
+  const [chosen, setChosen] = useState([]);
+  const [spaced, setSpaced] = useState(false);
+  const [watching, setWatching] = useState(null);
+  const [notice, setNotice] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rooms = data?.rooms || [];
+  const used = rooms.filter((room) => room.taken.length > 0);
+  const places = rooms.filter((room) => chosen.includes(room.id)).reduce((sum, room) => sum + (spaced ? Math.ceil(room.seats / 2) : room.seats), 0);
+  const shadeOf = (code) => SHADES[sitting.courses.indexOf(code) % SHADES.length] || SHADES[0];
+
+  const make = async () => {
+    if (sitting.seated && !window.confirm("Make this seat plan again? Students may get other seats.")) return;
+    setBusy(true);
+    setProblem("");
+    setNotice("");
+    try {
+      const result = await examinationApi.makeSeats(examId, { date, startsAt, roomIds: chosen, spaced });
+      setNotice(`${result.placed} students have a seat.${result.sameBeside ? ` ${result.sameBeside} of them sit next to someone with the same paper, because the papers are not equally large. Leave seats empty to avoid it.` : " Nobody sits next to someone with the same paper."}`);
+      reload();
+      onChanged();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const print = () => {
+    const seatRow = (seat) => [seat.studentNo, seat.fullName, seat.courseCode, seat.row, seat.column, ""];
+    try {
+      printPage({
+        title: `${examName} seat plan`, style: ".room{break-after:page}.room:last-child{break-after:auto}",
+        body: used.map((room) => `<div class="room"><h1>${escapeHtml(room.name)}${room.building ? `, ${escapeHtml(room.building)}` : ""}</h1><p>${escapeHtml(`${examName} · ${dayLabel(date)} · ${startsAt} to ${sitting.endsAt}`)}</p><p class="muted">Invigilators: ${escapeHtml(room.invigilators.map((item) => item.name).join(", ") || "—")}</p>${
+          tableHtml(["Student ID", "Name", "Course", "Row", "Seat", "Signature"], [...room.taken].sort((a, b) => a.studentNo.localeCompare(b.studentNo)).map(seatRow))}</div>`).join(""),
+      });
+    } catch (err) {
+      setProblem(err.message);
+    }
+  };
 
   return (
-    <div className="p-6 h-[calc(100vh-4rem)]  bg-slate-50">
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">Seat Plan Generator</h1>
-          <p className="text-sm text-slate-500 mt-1">Drag and drop students to assign seats</p>
-        </div>
-        <div className="flex gap-2">
-          <button
-            onClick={shuffleSeats}
-            className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 font-medium text-sm transition-colors"
-            disabled={assignedCount < 2}
-          >
-            🔀 Shuffle
-          </button>
-          <button
-            onClick={autoAssign}
-            className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 font-medium text-sm transition-colors"
-          >
-            ⚡ Auto Assign
-          </button>
-          <button
-            onClick={clearAll}
-            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 font-medium text-sm transition-colors"
-          >
-            🗑️ Clear All
-          </button>
-          <button
-            onClick={() => setShowExportModal(true)}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium text-sm transition-colors"
-          >
-            📥 Export PDF
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        {/* Left: Student List */}
-        <div className="bg-white rounded-lg border border-slate-200 p-4 flex flex-col h-fit">
-          <h3 className="font-bold text-slate-700 mb-3">Students</h3>
-          <select
-            value={selectedCourse}
-            onChange={(e) => setSelectedCourse(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md mb-3 outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            {courses.map(c => (
-              <option key={c} value={c}>{c === "all" ? "All Courses" : c}</option>
+    <div className="space-y-4">
+      <ErrorBanner message={error || problem} onDismiss={problem ? () => setProblem("") : undefined} />
+      {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      {canManage && data && (
+        <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+          <h2 className="font-bold text-slate-800">{used.length ? "Make this plan again" : "Choose the rooms"}</h2>
+          <p className="text-sm text-slate-600">{sitting.students} students write {sitting.courses.join(", ")}. Papers are mixed, so that neighbours write different ones where possible.</p>
+          <div className="flex flex-wrap gap-2">
+            {rooms.length === 0 && <p className="text-sm text-slate-500">Add a room below first.</p>}
+            {rooms.map((room) => (
+              <label key={room.id} className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${room.busy ? "border-slate-200 text-slate-400" : "border-slate-300 text-slate-700"}`}>
+                <input type="checkbox" disabled={room.busy} checked={chosen.includes(room.id)} onChange={(e) => setChosen(e.target.checked ? [...chosen, room.id] : chosen.filter((id) => id !== room.id))} />
+                {room.name} ({room.seats}){room.busy ? ", another exam is there" : ""}
+              </label>
             ))}
-          </select>
-          
-          {/* Student Count Info */}
-          <div className="flex gap-2 mb-3">
-            <div className="flex-1 bg-green-50 border border-green-200 rounded-md p-2 text-center">
-              <p className="text-lg font-bold text-green-700">{assignedCount}</p>
-              <p className="text-[10px] text-green-600">Assigned</p>
-            </div>
-            <div className="flex-1 bg-orange-50 border border-orange-200 rounded-md p-2 text-center">
-              <p className="text-lg font-bold text-orange-700">{unassignedStudents.length}</p>
-              <p className="text-[10px] text-orange-600">Unassigned</p>
-            </div>
           </div>
-
-          <div className="space-y-2 max-h-[400px] overflow-y-auto">
-            {filteredStudents.map(student => {
-              const isAssigned = Object.values(seatAssignments).includes(student.id);
-              const isDragging = draggingStudent === student.id;
-              return (
-                <div
-                  key={student.id}
-                  draggable
-                  onDragStart={() => handleDragStart(student.id)}
-                  onDragEnd={handleDragEnd}
-                  className={`p-2.5 rounded-md border cursor-grab active:cursor-grabbing transition-all ${
-                    isDragging
-                      ? "border-blue-500 bg-blue-50 opacity-50 scale-95"
-                      : isAssigned
-                      ? "border-green-300 bg-green-50 hover:border-green-400"
-                      : "border-slate-200 hover:border-blue-300 hover:bg-blue-50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold ${
-                        isAssigned ? "bg-green-500 text-white" : "bg-slate-200 text-slate-500"
-                      }`}>
-                        {isAssigned ? "✓" : student.name.charAt(0)}
-                      </div>
-                      <div>
-                        <p className="text-sm font-medium text-slate-800">{student.name}</p>
-                        <p className="text-xs text-slate-500">{student.id} • {student.course}</p>
-                      </div>
-                    </div>
-                    {isAssigned && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const key = Object.keys(seatAssignments).find(k => seatAssignments[k] === student.id);
-                          if (key) removeSeatAssignment(key);
-                        }}
-                        className="text-red-400 hover:text-red-600 text-xs"
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+          <label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={spaced} onChange={(e) => setSpaced(e.target.checked)} /> Leave every other seat empty</label>
+          <div className="flex flex-wrap items-center gap-3">
+            <button disabled={busy || !chosen.length} onClick={make} className={`${primaryButton} disabled:opacity-50`}>{busy ? "Placing…" : "Place the students"}</button>
+            <span className={`text-sm ${chosen.length && places < sitting.students ? "text-red-700" : "text-slate-600"}`}>{places} seats chosen for {sitting.students} students</span>
           </div>
-        </div>
-
-        {/* Right: Seat Layout */}
-        <div className="lg:col-span-3 bg-white rounded-lg border border-slate-200 p-6">
-          {/* Hall Selection */}
-          <div className="flex items-center justify-between mb-6">
-            <div>
-              <h3 className="font-bold text-slate-700 text-lg">{selectedHall.name}</h3>
-              <p className="text-sm text-slate-500">
-                Capacity: {selectedHall.capacity} seats • {selectedHall.rows} rows × {selectedHall.cols} columns
-              </p>
-            </div>
-            <div className="flex gap-2">
-              {mockHalls.map(hall => (
-                <button
-                  key={hall.id}
-                  onClick={() => setSelectedHall(hall)}
-                  className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                    selectedHall.id === hall.id
-                      ? "bg-blue-600 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
-                >
-                  {hall.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Legend */}
-          <div className="flex gap-4 mb-4 text-xs">
-            <div className="flex items-center gap-1.5">
-              <div className="w-4 h-4 rounded bg-slate-200 border border-slate-300"></div>
-              <span className="text-slate-500">Empty Seat</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <div className="w-4 h-4 rounded bg-green-500"></div>
-              <span className="text-slate-500">Assigned</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <div className="w-4 h-4 rounded bg-blue-200 border-2 border-dashed border-blue-400"></div>
-              <span className="text-slate-500">Drop Zone</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <div className="w-4 h-4 rounded bg-red-100 border border-red-300"></div>
-              <span className="text-slate-500">Click to Remove</span>
-            </div>
-          </div>
-
-          {/* Exam Hall Layout */}
-          <div className="bg-slate-50 rounded-lg p-6 border border-slate-200">
-            {/* Front Desk */}
-            <div className="text-center mb-6">
-              <div className="bg-slate-700 text-white py-3 px-12 rounded-lg inline-block text-sm font-medium shadow-lg">
-                📋 Examiner's Desk / Front
-              </div>
-            </div>
-
-            {/* Column Numbers */}
-            <div className="flex gap-2 mb-2 ml-12">
-              {Array.from({ length: selectedHall.cols }).map((_, col) => (
-                <div
-                  key={col}
-                  className="w-14 text-center text-xs font-medium text-slate-400"
-                >
-                  {col + 1}
-                </div>
-              ))}
-            </div>
-
-            {/* Seats Grid */}
-            <div className="flex flex-col items-center gap-2">
-              {Array.from({ length: selectedHall.rows }).map((_, row) => (
-                <div key={row} className="flex items-center gap-2">
-                  {/* Row Number */}
-                  <div className="w-8 text-center text-xs font-medium text-slate-400">
-                    {String.fromCharCode(65 + row)}
-                  </div>
-                  
-                  {/* Seats in Row */}
-                  <div className="flex gap-2">
-                    {Array.from({ length: selectedHall.cols }).map((_, col) => {
-                      const key = `${row}-${col}`;
-                      const assignedStudent = seatAssignments[key];
-                      const isDropTarget = draggingStudent && !assignedStudent;
-                      const student = assignedStudent ? getStudentById(assignedStudent) : null;
-                      
-                      return (
-                        <div
-                          key={col}
-                          onDragOver={(e) => {
-                            e.preventDefault();
-                            e.dataTransfer.dropEffect = "move";
-                          }}
-                          onDrop={() => handleDrop(row, col)}
-                          onClick={() => assignedStudent && removeSeatAssignment(key)}
-                          className={`w-14 h-14 rounded-md flex flex-col items-center justify-center cursor-pointer transition-all border-2 ${
-                            assignedStudent
-                              ? "bg-green-500 border-green-600 text-white hover:bg-green-600 hover:border-green-700 shadow-sm"
-                              : isDropTarget
-                              ? "bg-blue-100 border-blue-400 border-dashed scale-105 shadow-md"
-                              : "bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-100"
-                          }`}
-                          title={
-                            assignedStudent
-                              ? `${student?.name} (${student?.id}) - Click to remove`
-                              : `Seat ${String.fromCharCode(65 + row)}${col + 1} - Drop student here`
-                          }
-                        >
-                          {assignedStudent ? (
-                            <>
-                              <span className="font-bold text-[9px] leading-tight">{student?.id}</span>
-                              <span className="text-[8px] leading-tight truncate w-full text-center px-0.5">
-                                {student?.name.split(' ')[0]}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="text-slate-300 text-[10px] font-mono">
-                              {String.fromCharCode(65 + row)}{col + 1}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Row Number (Right) */}
-                  <div className="w-8 text-center text-xs font-medium text-slate-400">
-                    {String.fromCharCode(65 + row)}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {/* Back Door */}
-            <div className="text-center mt-6">
-              <div className="bg-slate-600 text-white py-3 px-12 rounded-lg inline-block text-sm font-medium shadow-lg">
-                🚪 Exit / Back Door
-              </div>
-            </div>
-          </div>
-
-          {/* Stats Bar */}
-          <div className="grid grid-cols-4 gap-4 mt-6">
-            <div className="bg-slate-50 rounded-lg p-3 text-center border border-slate-200">
-              <p className="text-2xl font-bold text-slate-700">{selectedHall.capacity}</p>
-              <p className="text-xs text-slate-500 mt-1">Total Seats</p>
-            </div>
-            <div className="bg-green-50 rounded-lg p-3 text-center border border-green-200">
-              <p className="text-2xl font-bold text-green-700">{assignedCount}</p>
-              <p className="text-xs text-green-600 mt-1">Assigned</p>
-              <div className="mt-1.5 bg-green-200 rounded-full h-1.5">
-                <div
-                  className="bg-green-500 h-1.5 rounded-full transition-all"
-                  style={{ width: `${(assignedCount / selectedHall.capacity) * 100}%` }}
-                ></div>
-              </div>
-            </div>
-            <div className="bg-orange-50 rounded-lg p-3 text-center border border-orange-200">
-              <p className="text-2xl font-bold text-orange-700">{emptyCount}</p>
-              <p className="text-xs text-orange-600 mt-1">Empty</p>
-            </div>
-            <div className="bg-blue-50 rounded-lg p-3 text-center border border-blue-200">
-              <p className="text-2xl font-bold text-blue-700">{unassignedStudents.length}</p>
-              <p className="text-xs text-blue-600 mt-1">Unassigned Students</p>
-            </div>
-          </div>
-
-          {/* Assigned Students Table */}
-          {assignedCount > 0 && (
-            <div className="mt-6">
-              <h4 className="font-bold text-slate-700 mb-3 text-sm">Assigned Students List</h4>
-              <div className="bg-slate-50 rounded-lg border border-slate-200 overflow-hidden">
-                <table className="w-full">
-                  <thead>
-                    <tr className="bg-slate-100">
-                      <th className="text-left px-3 py-2 text-xs font-semibold text-slate-500 uppercase">Seat</th>
-                      <th className="text-left px-3 py-2 text-xs font-semibold text-slate-500 uppercase">Student ID</th>
-                      <th className="text-left px-3 py-2 text-xs font-semibold text-slate-500 uppercase">Name</th>
-                      <th className="text-left px-3 py-2 text-xs font-semibold text-slate-500 uppercase">Course</th>
-                      <th className="text-center px-3 py-2 text-xs font-semibold text-slate-500 uppercase">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {Object.entries(seatAssignments).map(([key, studentId]) => {
-                      const student = getStudentById(studentId);
-                      const [row, col] = key.split('-').map(Number);
-                      const seatLabel = `${String.fromCharCode(65 + row)}${col + 1}`;
-                      return (
-                        <tr key={key} className="hover:bg-white">
-                          <td className="px-3 py-2">
-                            <span className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs font-mono font-bold">
-                              {seatLabel}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-xs font-mono text-slate-600">{student?.id}</td>
-                          <td className="px-3 py-2 text-sm text-slate-800 font-medium">{student?.name}</td>
-                          <td className="px-3 py-2 text-xs text-slate-500">{student?.course}</td>
-                          <td className="px-3 py-2 text-center">
-                            <button
-                              onClick={() => removeSeatAssignment(key)}
-                              className="text-red-500 hover:text-red-700 text-xs font-medium"
-                            >
-                              Remove
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Export Modal */}
-      {showExportModal && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl p-6 max-w-md w-full mx-4 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-lg font-bold text-slate-800">Export Seat Plan</h3>
-              <button
-                onClick={() => setShowExportModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Exam Name</label>
-                <input
-                  type="text"
-                  value={examInfo.examName}
-                  onChange={(e) => setExamInfo({...examInfo, examName: e.target.value})}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1">Date</label>
-                  <input
-                    type="date"
-                    value={examInfo.date}
-                    onChange={(e) => setExamInfo({...examInfo, date: e.target.value})}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-500 mb-1">Time</label>
-                  <input
-                    type="text"
-                    value={examInfo.time}
-                    onChange={(e) => setExamInfo({...examInfo, time: e.target.value})}
-                    className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Hall</label>
-                <input
-                  type="text"
-                  value={selectedHall.name}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none bg-slate-50"
-                  readOnly
-                />
-              </div>
-
-              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3">
-                <div className="flex items-center gap-2 text-sm text-blue-700">
-                  <span className="text-lg">📊</span>
-                  <div>
-                    <p className="font-medium">Summary</p>
-                    <p className="text-xs text-blue-600">
-                      {assignedCount} students assigned out of {selectedHall.capacity} seats
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-2">
-                <button
-                  onClick={() => setShowExportModal(false)}
-                  className="flex-1 px-4 py-2.5 bg-slate-100 text-slate-700 rounded-lg hover:bg-slate-200 font-medium text-sm transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => {
-                    alert(`Seat plan exported!\n\n${examInfo.examName}\n${examInfo.date} • ${examInfo.time}\n${selectedHall.name}\n${assignedCount} students`);
-                    setShowExportModal(false);
-                  }}
-                  className="flex-1 px-4 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium text-sm transition-colors"
-                >
-                  📥 Download PDF
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        </section>
       )}
+      {used.length > 0 && <button onClick={print} className={secondaryButton}>Print attendance sheets</button>}
+      {used.map((room) => <RoomPlan key={room.id} room={room} shadeOf={shadeOf} canManage={canManage} onWatch={() => setWatching(room)} />)}
+      {watching && <Invigilators examId={examId} sitting={sitting} room={watching} onClose={() => setWatching(null)} onSaved={(text) => { setWatching(null); setNotice(text); reload(); }} />}
     </div>
+  );
+}
+
+function Plans({ view, canManage, onChanged }) {
+  const { exam, sittings } = view;
+  const [key, setKey] = useState("");
+  const [problem, setProblem] = useState("");
+  const sitting = sittings.find((item) => `${item.date}|${item.startsAt}` === key) || sittings[0];
+  const publish = async (published) => {
+    setProblem("");
+    try {
+      await examinationApi.publishSeats(exam.id, published);
+      onChanged();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    }
+  };
+  if (!sitting) return <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">No paper of this exam has a date and time yet. Set them in the <Link href="/admin/examination/schedule" className="font-medium underline">timetable</Link> first.</p>;
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Published at={exam.seatsPublishedAt} what="Seats" />
+        {canManage && <button onClick={() => publish(!exam.seatsPublishedAt)} className={secondaryButton}>{exam.seatsPublishedAt ? "Withdraw" : "Publish seats"}</button>}
+      </div>
+      <ErrorBanner message={problem} onDismiss={() => setProblem("")} />
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Sittings">
+        {sittings.map((item) => {
+          const id = `${item.date}|${item.startsAt}`;
+          return (
+            <button key={id} role="tab" aria-selected={item === sitting} onClick={() => setKey(id)} className={`rounded-lg border px-3 py-2 text-left text-sm ${item === sitting ? "border-blue-500 bg-blue-50 text-blue-900" : "border-slate-200 bg-white text-slate-700"}`}>
+              <span className="block font-medium">{dayLabel(item.date)}</span>
+              <span className="block text-xs">{item.startsAt} to {item.endsAt} · {item.seated} of {item.students} seated</span>
+            </button>
+          );
+        })}
+      </div>
+      <Sitting key={`${sitting.date}|${sitting.startsAt}`} examId={exam.id} examName={exam.name} sitting={sitting} canManage={canManage} onChanged={onChanged} />
+    </div>
+  );
+}
+
+export default function SeatPlanPage() {
+  const { can, isReady } = useMe();
+  const { exam, picker, error, isEmpty } = useExamChoice();
+  const [roomsChanged, setRoomsChanged] = useState(0);
+  const examId = exam?.id;
+  const load = useCallback(() => (examId ? examinationApi.sittings(examId) : Promise.resolve(null)), [examId]);
+  const { data: view, error: loadError, reload } = useData(load);
+  if (isReady && !can("examination.read")) return <NoAccess />;
+  const canManage = can("examination.approve");
+  return (
+    <SystemShell title="Seat plan" subtitle="Who sits where at each sitting, and who watches. Students see only their own seat, after you publish." crumbs={examCrumbs}>
+      <div className="flex flex-wrap gap-3">{picker}</div>
+      <ErrorBanner message={error || loadError} />
+      {isEmpty && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Add an exam to this session on the Examinations page first.</p>}
+      {view && view.exam.id === examId && <Plans key={`${examId}-${roomsChanged}`} view={view} canManage={canManage} onChanged={reload} />}
+      <Rooms canManage={canManage} onChanged={() => setRoomsChanged((count) => count + 1)} />
+    </SystemShell>
   );
 }

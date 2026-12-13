@@ -1,14 +1,6 @@
+import { redirect } from "next/navigation";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function ExcelExportPage() {
-  return (
-    <ReportList
-      config={{
-        ...reportPages.excelExport,
-        mode: "export",
-      }}
-    />
-  );
+// Every report can be saved as Excel, CSV or PDF where it is shown.
+export default function Page() {
+  redirect("/admin/reports/custom-report-builder");
 }

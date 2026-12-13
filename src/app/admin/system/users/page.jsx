@@ -40,7 +40,7 @@ const LINK_TYPES = [
 ];
 // Portal roles are usually tied to a record, so their accounts can be linked to one.
 const LINKABLE_ROLES = new Set(["STUDENT", "GUARDIAN", "TEACHER"]);
-const EMAIL_KINDS = { ACCOUNT_CREATED: "Sign-in details", PASSWORD_RESET: "New password", ADMIN_APPROVED: "Approval", ADMIN_RESEND: "New sign-in details" };
+const EMAIL_KINDS = { ACCOUNT_CREATED: "Sign-in details", PASSWORD_RESET: "New password", PASSWORD_LINK: "Link to choose a password", ADMIN_APPROVED: "Approval", ADMIN_RESEND: "New sign-in details" };
 const loadRoles = () => identityService.roles();
 const loadTree = () => identityService.permissionTree();
 const loadOwner = () => identityService.owner();

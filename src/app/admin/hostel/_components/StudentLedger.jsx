@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -46,6 +47,7 @@ const crumbs = [{ href: "/admin/hostel/due-rent", label: "Due Rent" }];
 
 // The student's own sign-in for the student portal, made from this record.
 function PortalAccount({ allocation, canCreate }) {
+  const w = useWords();
   const load = useCallback(() => hostelService.getPortalAccount(allocation.id), [allocation.id]);
   const { data: account, isLoading, reload } = useHostelData(load);
   const [message, setMessage] = useState("");
@@ -68,7 +70,7 @@ function PortalAccount({ allocation, canCreate }) {
   };
 
   return (
-    <Section title="Student Portal Account">
+    <Section title={w("Student Portal Account")}>
       <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
         {isLoading ? (
           <p className="text-slate-500">Checking...</p>
@@ -95,6 +97,7 @@ function PortalAccount({ allocation, canCreate }) {
 }
 
 export default function StudentLedger({ allocationId }) {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const load = useCallback(() => hostelService.getLedger(allocationId), [allocationId]);
   const { data, error: loadError, isLoading, reload } = useHostelData(load);
@@ -113,7 +116,7 @@ export default function StudentLedger({ allocationId }) {
 
   if (isLoading || loadError || !data) {
     return (
-      <PageShell title="Student Rent Record" crumbs={crumbs}>
+      <PageShell title={w("Student Rent Record")} crumbs={crumbs}>
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
           {isLoading && "Loading..."}
           {!isLoading && (
@@ -241,7 +244,7 @@ export default function StudentLedger({ allocationId }) {
 
       <PortalAccount allocation={allocation} canCreate={has("manage_allocations", "manage_students")} />
 
-      <Section title="Student and Allocation">
+      <Section title={w("Student and Allocation")}>
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <div>
             <p className="text-xs text-slate-500">Allocation Status</p>

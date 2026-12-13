@@ -9,7 +9,23 @@ export type Intent =
   | { kind: "LIVE_DATA"; topic: LiveTopic }
   | { kind: "KNOWLEDGE" };
 
-export const languageOf = (value: string): Language => (/[ঀ-৿]/.test(value) ? "bn" : "en");
+// Bangla written in English letters ("Banglish"), e.g. "sokaler khabar kokhon dey".
+// Recognised by its common little words, which ordinary English questions do not use.
+const BANGLISH_MARKERS = new Set([
+  "ki", "koto", "kobe", "kokhon", "keno", "kivabe", "kibhabe", "kothay", "kothai", "koitai", "koytay", "koyta", "koita", "kon",
+  "ami", "amar", "amake", "apni", "apnar", "tumi", "tomar", "ache", "achhe", "nai", "nei", "hobe", "hoy", "hoi", "jai", "jay",
+  "dey", "dei", "deya", "dewa", "deoa", "paoa", "paya", "pawa", "pabo", "kore", "korte", "korbo", "theke", "jonno", "khabar",
+  "taka", "kemon", "ekhon", "ajke", "kal", "naki", "lagbe", "lage", "dite", "nite", "khola", "bondho", "ke", "kake", "kar",
+  "thake", "thaken", "ase", "asen", "jabe", "pari", "parbo", "chai", "bolen", "bolun",
+]);
+
+export const isBanglish = (value: string): boolean => {
+  if (/[ঀ-৿]/.test(value)) return false;
+  const words = value.toLowerCase().split(/[^a-z]+/).filter(Boolean);
+  return words.some((word) => BANGLISH_MARKERS.has(word));
+};
+
+export const languageOf = (value: string): Language => (/[ঀ-৿]/.test(value) || isBanglish(value) ? "bn" : "en");
 
 const STOPWORDS = new Set([
   // English
@@ -24,6 +40,8 @@ const STOPWORDS = new Set([
   "একটি", "একটা", "হলে", "তাহলে", "বলুন", "বলো", "জানতে", "চাই",
   // Banglish
   "ami", "amar", "ki", "koto", "kobe", "kokhon", "keno", "kivabe", "ar", "ba", "hoy", "hobe", "ache", "nai", "na", "theke", "jonno",
+  "kibhabe", "kothay", "kothai", "koitai", "koytay", "koyta", "koita", "hoi", "jai", "jay", "dey", "dei", "den", "dao", "din",
+  "paoa", "paya", "pawa", "kore", "korte", "er", "ta", "ti", "amake", "apni", "apnar", "tumi", "tomar", "achhe", "nei", "naki",
 ]);
 
 const BANGLA_SUFFIXES = ["গুলোর", "গুলো", "গুলি", "দের", "টার", "টির", "য়ের", "ের", "কে", "তে", "টা", "টি", "র"];
@@ -40,17 +58,96 @@ const stem = (word: string): string => {
   return word;
 };
 
-// The searchable words of a text, in order, repeats kept (for term frequency).
-export const wordsOf = (value: string): string[] =>
+// ---- Sound keys: Bangla script and Banglish meet on the same consonant skeleton -----------
+// "খাবার" and "khabar" both become "~kbr"; "সকালের" and "sokaler" both "~sklr". Vowels are
+// dropped (Banglish spells them every way), aspirated letters join their plain pair, and
+// letters that sound alike share one class. A key is a hint for search only: the model still
+// has to find the answer in the passage, and the answer is still checked against it.
+
+const BN_SOUND: Record<string, string> = {
+  "ক": "k", "খ": "k", "গ": "g", "ঘ": "g", "ঙ": "n", "চ": "c", "ছ": "c", "জ": "j", "ঝ": "j", "ঞ": "n",
+  "ট": "t", "ঠ": "t", "ড": "d", "ঢ": "d", "ণ": "n", "ত": "t", "থ": "t", "দ": "d", "ধ": "d", "ন": "n",
+  "প": "p", "ফ": "p", "ব": "b", "ভ": "b", "ম": "m", "য": "j", "র": "r", "ল": "l", "শ": "s", "ষ": "s",
+  "স": "s", "হ": "h", "ড়": "r", "ঢ়": "r", "ৎ": "t", "ং": "n",
+};
+const BANGLISH_SUFFIXES = ["gulor", "gulo", "guli", "der", "tar", "tir", "yer", "er", "ke", "te", "ta", "ti", "r"];
+
+const squeeze = (value: string) => value.replace(/(.)\1+/g, "$1");
+
+const NUKTA = "়";
+const HASANT = "্";
+
+const banglaKey = (word: string): string => {
+  // Decomposed, so "ড়" is "ড" + nukta and "য়" is "য" + nukta whatever the source used.
+  const letters = [...word.normalize("NFD")];
+  let out = "";
+  for (let i = 0; i < letters.length; i += 1) {
+    const letter = letters[i];
+    const dotted = letters[i + 1] === NUKTA;
+    if (letter === "য" && (dotted || letters[i - 1] === HASANT)) continue; // য় and য-ফলা are vowel sounds
+    if ((letter === "ড" || letter === "ঢ") && dotted) {
+      out += "r";
+      continue;
+    }
+    out += BN_SOUND[letter] || "";
+  }
+  return squeeze(out);
+};
+
+const latinKey = (word: string): string =>
+  squeeze(
+    word
+      .replace(/sh|ch|kh|gh|jh|th|dh|ph|bh|ng/g, (pair) => ({ sh: "s", ch: "c", kh: "k", gh: "g", jh: "j", th: "t", dh: "d", ph: "p", bh: "b", ng: "n" } as Record<string, string>)[pair])
+      .replace(/f/g, "p").replace(/v/g, "b").replace(/z/g, "j").replace(/q/g, "k").replace(/x/g, "ks")
+      .replace(/[aeiouwy]/g, "")
+      .replace(/[^a-z]/g, "")
+  );
+
+const keyed = (key: string) => (key.length >= 2 ? [`~${key}`] : []);
+
+// Sound keys of one word: of the whole word and of the word without its ending, so that
+// "sokal" finds "সকালের" and "rater" finds "রাতের".
+const soundKeysOf = (word: string, latin: boolean): string[] => {
+  if (/\d/.test(word)) return [];
+  if (/[ঀ-৿]/.test(word)) return [...new Set([...keyed(banglaKey(word)), ...keyed(banglaKey(stem(word)))])];
+  if (!latin || !/^[a-z]+$/.test(word)) return [];
+  const suffix = BANGLISH_SUFFIXES.find((ending) => word.length - ending.length >= 3 && word.endsWith(ending));
+  return [...new Set([...keyed(latinKey(word)), ...(suffix ? keyed(latinKey(word.slice(0, -suffix.length))) : [])])];
+};
+
+// The searchable words of a text, in order, repeats kept (for term frequency). Bangla words
+// also bring their sound keys. English-letter words bring them only when asked (`banglish`),
+// so English documents and questions are matched on their words alone.
+// Each word of a text with its forms: the word itself (without its ending) and its sound keys.
+const formsOf = (value: string, banglish: boolean): string[][] =>
   value
     .normalize("NFKC")
     .toLowerCase()
     .split(/[^\p{L}\p{N}\p{M}]+/u)
     .filter((word) => word.length >= 2 && !STOPWORDS.has(word))
-    .map(stem)
-    .filter((word) => word.length >= 2);
+    .map((word) => {
+      const stemmed = stem(word);
+      return [...(stemmed.length >= 2 ? [stemmed] : []), ...soundKeysOf(word, banglish)];
+    })
+    .filter((forms) => forms.length > 0);
 
-export const termsOf = (value: string): string[] => [...new Set(wordsOf(value))];
+export const wordsOf = (value: string, banglish = false): string[] => formsOf(value, banglish).flat();
+
+export const termsOf = (value: string, banglish = false): string[] => [...new Set(wordsOf(value, banglish))];
+
+// A question as groups of terms, one group per word: a word is found when any of its forms is.
+// A Banglish question is also matched by sound.
+export const queryGroupsOf = (question: string): string[][] => {
+  const seen = new Set<string>();
+  return formsOf(question, isBanglish(question)).filter((forms) => {
+    const id = forms.join(" ");
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+};
+
+export const queryTermsOf = (question: string): string[] => [...new Set(queryGroupsOf(question).flat())];
 
 // ---- What kind of question is it? ------------------------------------------------
 

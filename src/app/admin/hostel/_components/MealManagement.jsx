@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import { useCallback, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
 import { useHostelPermissions } from "@/lib/hostelPermissions";
@@ -228,6 +229,7 @@ function CancelMeal({ meal, onClose, onDone }) {
 }
 
 function AddOrder({ meal, onClose, onSaved }) {
+  const w = useWords();
   const { data: allocations } = useHostelData(hostelService.getAllocations);
   const [search, setSearch] = useState("");
   const [allocationId, setAllocationId] = useState("");
@@ -247,7 +249,7 @@ function AddOrder({ meal, onClose, onSaved }) {
       <TextField id="order-search" label="Search Student" value={search} onChange={setSearch} placeholder="Name, ID or room" wide />
       <Field id="order-student" label="Student *" wide>
         <select id="order-student" value={allocationId} onChange={(event) => setAllocationId(event.target.value)} className={inputClass} size={Math.min(6, Math.max(2, matches.length + 1))}>
-          <option value="">Select a student...</option>
+          <option value="">{w("Select a student...")}</option>
           {matches.map((item) => (
             <option key={item.id} value={item.id}>
               {item.studentName} ({item.studentId}) · {item.roomLabel}, seat {item.seatNumber}
@@ -450,6 +452,7 @@ function MealRefunds() {
 }
 
 function MealDues() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const { data, error, reload } = useHostelData(hostelService.getMealDues);
   const [selected, setSelected] = useState([]);
@@ -476,7 +479,7 @@ function MealDues() {
       <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
           <h2 className="font-bold text-slate-800">Meal Dues</h2>
-          <p className="text-sm text-slate-500">Students who owe for meals. Reminders above the set amount also go automatically.</p>
+          <p className="text-sm text-slate-500">{w("Students who owe for meals. Reminders above the set amount also go automatically.")}</p>
         </div>
         {has("send_reminders") && (
           <button disabled={selected.length === 0} onClick={() => setConfirming(true)} className={`${primaryButton} disabled:opacity-50`}>
@@ -486,7 +489,7 @@ function MealDues() {
       </div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
       {result && <p role="status" className="mb-3 rounded-lg bg-green-50 p-3 text-sm text-green-700">{result}</p>}
-      <input aria-label="Search meal dues" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search student..." className={`mb-3 w-full md:max-w-xs ${filterClass}`} />
+      <input aria-label="Search meal dues" value={search} onChange={(event) => setSearch(event.target.value)} placeholder={w("Search student...")} className={`mb-3 w-full md:max-w-xs ${filterClass}`} />
       <DataTable columns={["", "Student", "Room / Seat", "Invoices", "Outstanding", "Oldest Due", "Email"]} hasRows={rows.length > 0} emptyMessage="No meal dues." minWidth="min-w-[760px]">
         {rows.map((item) => (
           <tr key={item.allocationId} className="border-b border-slate-100">

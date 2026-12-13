@@ -1,7 +1,5 @@
+import BallotDesk from "@/components/erp/BallotDesk";
 
-import VotingList from "../_components/VotingList";
-import { votingPages } from "../_components/votingData";
-
-export default function StudentElectionPage() {
-  return <VotingList config={votingPages["student-election"]} />;
+export default function Page() {
+  return <BallotDesk kind="STUDENT_ELECTION" title="Student elections" subtitle="Student councils and class representatives. Each student votes once, in secret." />;
 }

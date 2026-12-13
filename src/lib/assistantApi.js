@@ -6,7 +6,7 @@ const qs = (params) => {
   return text ? `?${text}` : "";
 };
 
-// The AI knowledge assistant. The browser only ever talks to the Core ERP; the Core ERP
+// The AI knowledge assistant. The browser only ever talks to the CERIMS core-api; the core-api
 // talks to the AI Backend.
 export const assistantApi = {
   me: () => api.get("/assistant/me"),
@@ -16,6 +16,40 @@ export const assistantApi = {
   assigned: () => api.get("/assistant/assigned"),
   answerAssigned: (id, answer) => api.post(`/assistant/assigned/${id}/answer`, { answer }),
 
+  // The responsible person's workspace
+  workspace: () => api.get("/assistant/workspace"),
+  assignedDetail: (id) => api.get(`/assistant/assigned/${id}`),
+  startAssigned: (id) => api.post(`/assistant/assigned/${id}/start`, {}),
+  editAssigned: (id, answer) => api.put(`/assistant/assigned/${id}/answer`, { answer }),
+  timeline: (id) => api.get(`/assistant/escalations/${id}/timeline`),
+  myLeaves: () => api.get("/assistant/leaves/mine"),
+  applyLeave: (body) => api.post("/assistant/leaves", body),
+  cancelLeave: (id) => api.post(`/assistant/leaves/${id}/cancel`, {}),
+  leaves: (filters) => api.get(`/assistant/leaves${qs(filters)}`),
+  leave: (id) => api.get(`/assistant/leaves/${id}`),
+  leaveDocument: (id) => api.get(`/assistant/leaves/${id}/document`),
+  approveLeave: (id, body) => api.post(`/assistant/leaves/${id}/approve`, body),
+  rejectLeave: (id, note) => api.post(`/assistant/leaves/${id}/reject`, { note }),
+
+  // Assignment, review and the internal check of AI answers
+  reassign: (id, body) => api.post(`/assistant/escalations/${id}/reassign`, body),
+  requestCorrection: (id, body) => api.post(`/assistant/reviews/${id}/correction`, body),
+  review: (id) => api.get(`/assistant/reviews/${id}`),
+  verifications: (filters) => api.get(`/assistant/verifications${qs(filters)}`),
+  verify: (id, verdict, comment) => api.post(`/assistant/questions/${id}/verify`, { verdict, comment }),
+
+  // Categories, people by role, performance and tokens
+  categories: () => api.get("/assistant/categories"),
+  createCategory: (body) => api.post("/assistant/categories", body),
+  updateCategory: (id, body) => api.put(`/assistant/categories/${id}`, body),
+  removeCategory: (id) => api.delete(`/assistant/categories/${id}`),
+  roles: () => api.get("/assistant/roles"),
+  staffOfRoles: (roles, search) => api.get(`/assistant/staff${qs({ roles: roles.join(","), search })}`),
+  addResponsibleUsers: (body) => api.post("/assistant/contacts/users", body),
+  performance: (filters) => api.get(`/assistant/performance${qs(filters)}`),
+  usage: (filters) => api.get(`/assistant/usage${qs(filters)}`),
+  platform: (filters) => api.get(`/platform/assistant${qs(filters)}`),
+
   voiceStatus: () => api.get("/assistant/voice/status"),
   startCall: () => api.post("/assistant/voice/calls", {}),
   callTurn: (id, audioBase64, language) => api.post(`/assistant/voice/calls/${id}/turn`, { audioBase64, language }),
@@ -23,6 +57,10 @@ export const assistantApi = {
   myCalls: () => api.get("/assistant/voice/calls/mine"),
   calls: () => api.get("/assistant/voice/calls"),
   callTranscript: (id) => api.get(`/assistant/voice/calls/${id}`),
+
+  // Callers of the phone assistant who asked to be rung back
+  callbacks: (filters) => api.get(`/voice/callbacks${qs(filters)}`),
+  callbackAction: (id, action, note) => api.post(`/voice/callbacks/${id}/actions`, { action, note }),
 
   status: () => api.get("/assistant/status"),
   analytics: () => api.get("/assistant/analytics"),
@@ -44,7 +82,7 @@ export const assistantApi = {
   approve: (id, body) => api.post(`/assistant/reviews/${id}/approve`, body),
   reject: (id, note) => api.post(`/assistant/reviews/${id}/reject`, { note }),
 
-  escalations: (status) => api.get(`/assistant/escalations${qs({ status })}`),
+  escalations: (filters) => api.get(`/assistant/escalations${qs(typeof filters === "string" ? { status: filters } : filters)}`),
   answerEscalation: (id, body) => api.post(`/assistant/escalations/${id}/answer`, body),
   resend: (id, contactId) => api.post(`/assistant/escalations/${id}/resend`, { contactId }),
   closeEscalation: (id, note) => api.post(`/assistant/escalations/${id}/close`, { note }),

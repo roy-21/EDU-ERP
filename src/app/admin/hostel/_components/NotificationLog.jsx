@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -25,6 +26,7 @@ const CHANNELS = ["IN_APP", "EMAIL", "SMS"];
 const loadNotifications = () => hostelService.getNotifications();
 
 export default function NotificationLog() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const { data, error: loadError, isLoading, reload } = useHostelData(loadNotifications);
   const { error: actionError, clearError, run } = useHostelAction(reload);
@@ -67,7 +69,7 @@ export default function NotificationLog() {
             aria-label="Search notifications"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by student, recipient, subject..."
+            placeholder={w("Search by student, recipient, subject...")}
             className={`w-full md:max-w-md ${filterClass}`}
           />
           <select aria-label="Filter by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className={filterClass}>

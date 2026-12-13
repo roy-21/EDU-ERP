@@ -1,18 +1,19 @@
 // src/components/Navbar.jsx
 "use client";
-import React, { useState, useEffect } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import { authService } from "@/lib/auth";
+import NotificationBell from "@/components/NotificationBell";
+
+// The signed-in user is read on the client only (it lives in localStorage), so the server render matches.
+const subscribeStorage = (onChange) => {
+  window.addEventListener("storage", onChange);
+  return () => window.removeEventListener("storage", onChange);
+};
 
 export default function Navbar({ onMenuClick }) {
-  const [user, setUser] = useState(null);
+  const storedUser = useSyncExternalStore(subscribeStorage, () => localStorage.getItem("erp_user"), () => null);
+  const user = storedUser ? authService.getCurrentUser() : null;
   const [dropdownOpen, setDropdownOpen] = useState(false);
-
-  useEffect(() => {
-    const currentUser = authService.getCurrentUser();
-    if (currentUser) {
-      setUser(currentUser);
-    }
-  }, []);
 
   const handleLogout = () => {
     authService.logout();
@@ -50,7 +51,7 @@ export default function Navbar({ onMenuClick }) {
               {user?.role || "ADMIN"}
             </span>
           </div>
-          <p className="text-xs text-slate-400">NextGen Multi-Tenant ERP Central Communication Hub</p>
+          <p className="text-xs text-slate-400">Centralized Education Resource and Information Management System</p>
         </div>
       </div>
 
@@ -70,14 +71,8 @@ export default function Navbar({ onMenuClick }) {
           </a>
         </nav>
 
-        {/* Notification Bell */}
-        <button className="relative p-2 text-slate-500 hover:bg-slate-100 rounded-full transition-colors">
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
-          </svg>
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-emerald-500 rounded-full animate-ping"></span>
-          <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-emerald-500 rounded-full"></span>
-        </button>
+        {/* Notification Bell: live notices for the signed-in user */}
+        {user && <NotificationBell />}
 
         {/* Divider */}
         <div className="hidden md:block h-8 w-px bg-slate-200"></div>
@@ -125,6 +120,12 @@ export default function Navbar({ onMenuClick }) {
               </div>
 
               <div className="py-1 text-xs">
+                <a
+                  href="/admin/account"
+                  className="flex items-center gap-2 px-4 py-2 text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  <span>🔒</span> My Account
+                </a>
                 <a
                   href="/admin/settings/general"
                   className="flex items-center gap-2 px-4 py-2 text-slate-700 hover:bg-slate-50 transition-colors"

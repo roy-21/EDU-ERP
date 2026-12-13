@@ -1,7 +1,5 @@
+import { ChannelPage } from "@/components/erp/NotifyParts";
 
-import NotificationList from "../_components/NotificationList";
-import { notificationPages } from "../_components/notificationData";
-
-export default function SMSPage() {
-  return <NotificationList config={notificationPages.sms} />;
+export default function Page() {
+  return <ChannelPage channel="SMS" />;
 }

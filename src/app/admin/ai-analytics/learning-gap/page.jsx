@@ -1,7 +1,6 @@
+import { Suspense } from "react";
+import LearningGaps from "./LearningGaps";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
-
-export default function LearningGapPage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.learningGap} />;
+export default function Page() {
+  return <Suspense fallback={null}><LearningGaps /></Suspense>;
 }

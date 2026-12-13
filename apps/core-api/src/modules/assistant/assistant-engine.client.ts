@@ -1,3 +1,4 @@
+import { recordUsage } from "./assistant-usage";
 import { config } from "../../config/environment";
 
 // The Core ERP's door to the Voice & Message Assistant Backend (apps/voice-api), which runs the
@@ -92,12 +93,21 @@ export const assistantEngine = {
     const status = await this.status();
     if (!status.embeddings) return null;
     const data = await call("/voice/assistant/embed", { method: "POST", body: { texts, input_type: inputType } });
+    await recordUsage(inputType === "query" ? "EMBED_QUERY" : "EMBED_DOCUMENT", data.usage);
     return { vectors: data.vectors, model: data.model };
   },
 
-  async answer(input: { question: string; language: string; institution: string; passages: Passage[] }): Promise<GroundedAnswer> {
+  async answer(input: { question: string; language: string; institution: string; passages: Passage[]; reworded?: string[] }): Promise<GroundedAnswer> {
     const data = await call("/voice/assistant/answer", { method: "POST", body: input });
+    await recordUsage("ANSWER", data.usage);
     return { answerable: Boolean(data.answerable), answer: String(data.answer || ""), usedSourceIds: data.used_source_ids || [], model: data.model || "" };
+  },
+
+  // The question respelled in English and Bangla, for a second search. Only search words.
+  async rewrite(question: string): Promise<string[]> {
+    const data = await call("/voice/assistant/rewrite", { method: "POST", body: { question } });
+    await recordUsage("RESPELL", data.usage);
+    return Array.isArray(data.queries) ? data.queries.map(String).filter(Boolean).slice(0, 2) : [];
   },
 
   // ---- Website voice calls (speech runs in voice-api) ------------------------------------
@@ -128,6 +138,7 @@ export const assistantEngine = {
   // A tidy draft of a person's reply for the admin to review. It is only a suggestion.
   async draft(input: { question: string; received_answer: string; language: string }): Promise<string> {
     const data = await call("/voice/assistant/draft", { method: "POST", body: input });
+    await recordUsage("DRAFT", data.usage);
     return String(data.draft || "");
   },
 };

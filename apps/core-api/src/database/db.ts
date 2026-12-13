@@ -424,7 +424,7 @@ class ErpDatabase {
   public settings: SystemSetting = {
     id: "sett-01",
     institutionId: "inst-001",
-    systemName: "NextGen Institutional ERP System",
+    systemName: "CERIMS",
     supportEmail: "support@institution.edu",
     supportPhone: "+880 2 9876543",
     currency: "BDT",
@@ -434,20 +434,6 @@ class ErpDatabase {
     theme: "light"
   };
 
-  public objections = [
-    {
-      id: "obj-1",
-      institutionId: "inst-001",
-      studentId: "stu-102",
-      source: "AI_VOICE_CALL",
-      category: "ATTENDANCE_DISPUTE",
-      severity: "HIGH",
-      title: "Disputed Absent Mark on 25th Oct",
-      description: "Automated from Voice Call session. Caller claims RFID reader failed.",
-      status: "OPEN",
-      createdAt: new Date().toISOString()
-    }
-  ];
 }
 
 export const db = new ErpDatabase();

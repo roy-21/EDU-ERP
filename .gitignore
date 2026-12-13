@@ -33,7 +33,12 @@ venv/
 
 # env files: secrets stay local. The example file has placeholders only and is committed.
 .env*
-!.env.example
+.env.example*
+
+# database backups: everybody's personal data
+/backups/
+*.dump
+*.dump.part
 
 # keys and certificates
 *.pem

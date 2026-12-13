@@ -1,7 +1,12 @@
+import CasesPage from "../_components/CasesPage";
 
-import ObjectionList from "../_components/ObjectionList";
-import { objectionPages } from "../_components/objectionData";
-
-export default function ComplaintPage() {
-  return <ObjectionList config={objectionPages.complaint} />;
+export default function ComplaintsPage() {
+  return (
+    <CasesPage
+      kind="COMPLAINT"
+      title="Complaints"
+      subtitle="Complaints from guardians and students, raised in the portal. They see your replies and status changes; internal notes stay with staff."
+      empty="No complaints match."
+    />
+  );
 }

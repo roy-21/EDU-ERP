@@ -1,9 +1,6 @@
+import { Suspense } from "react";
+import { ImportDesk } from "@/components/erp/ImportParts";
 
-import ImportExportList from "../_components/ImportExportList";
-import { importExportPages } from "../_components/importExportData";
-
-export default function CSVImportPage() {
-  return (
-    <ImportExportList config={importExportPages.csv} mode="csv" />
-  );
+export default function Page() {
+  return <Suspense fallback={null}><ImportDesk mode="CREATE" title="Add from a File" subtitle="New students, teachers, staff or courses from Excel or CSV." /></Suspense>;
 }

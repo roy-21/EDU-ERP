@@ -39,7 +39,9 @@ def _ollama(texts: List[str]) -> List[List[float]]:
     response = requests.post(f"{llm.ollama_url()}/api/embed", json={"model": model(), "input": texts, "keep_alive": "30m", "options": llm.ollama_options()},
                              timeout=float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")))
     response.raise_for_status()
-    return response.json()["embeddings"]
+    body = response.json()
+    llm.add_usage(body.get("prompt_eval_count", 0), 0, model())
+    return body["embeddings"]
 
 
 def _voyage(texts: List[str], input_type: str) -> List[List[float]]:
@@ -50,7 +52,9 @@ def _voyage(texts: List[str], input_type: str) -> List[List[float]]:
         timeout=60,
     )
     response.raise_for_status()
-    return [item["embedding"] for item in sorted(response.json()["data"], key=lambda item: item["index"])]
+    body = response.json()
+    llm.add_usage((body.get("usage") or {}).get("total_tokens", 0), 0, model())
+    return [item["embedding"] for item in sorted(body["data"], key=lambda item: item["index"])]
 
 
 def embed(texts: List[str], input_type: str) -> List[List[float]]:

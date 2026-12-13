@@ -1,7 +1,7 @@
+"use client";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
+import EarlyWarning from "@/components/erp/EarlyWarning";
 
 export default function RiskScorePage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.riskScore} />;
+  return <EarlyWarning />;
 }

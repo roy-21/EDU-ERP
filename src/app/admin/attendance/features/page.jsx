@@ -39,7 +39,7 @@ function Sheet({ klass }) {
         heldOn: day, slot, topic: topic ?? data.topic,
         marks: data.students.map((student) => ({ studentId: student.studentId, status: statusOf(student) })),
       });
-      setMessage(`Saved: ${result.marked - result.absent} attended, ${result.absent} absent.`);
+      setMessage(`Saved: ${result.marked - result.absent} attended or excused, ${result.absent} absent.${result.excusedForLeave ? ` ${result.excusedForLeave} absence(s) excused for approved leave.` : ""}`);
       setEdits({ ...edits, [key]: undefined });
       setTopic(null);
       reload();
@@ -56,7 +56,7 @@ function Sheet({ klass }) {
         <label className="text-sm text-slate-700">Date<input type="date" value={day} max={todayLocal()} onChange={(e) => { setDay(e.target.value); setMessage(""); }} className={`${filterClass} block`} /></label>
         <label className="text-sm text-slate-700">Period<input value={slot} maxLength={30} onChange={(e) => setSlot(e.target.value || "1")} className={`${filterClass} block w-24`} /></label>
         <label className="min-w-[14rem] flex-1 text-sm text-slate-700">Topic<input value={topic ?? data?.topic ?? ""} maxLength={200} onChange={(e) => setTopic(e.target.value)} className={inputClass} /></label>
-        <button onClick={() => data && setEdits({ ...edits, [key]: Object.fromEntries(data.students.map((student) => [student.studentId, "PRESENT"])) })} className={secondaryButton}>All Present</button>
+        <button onClick={() => data && setEdits({ ...edits, [key]: Object.fromEntries(data.students.map((student) => [student.studentId, student.onLeave ? "EXCUSED" : "PRESENT"])) })} className={secondaryButton}>All Present</button>
         <button onClick={save} disabled={!data || unmarked > 0} className={`${primaryButton} disabled:opacity-50`}>Save Attendance</button>
       </div>
       {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
@@ -68,7 +68,8 @@ function Sheet({ klass }) {
         {(data?.students || []).map((student) => (
           <tr key={student.studentId} className="border-b border-slate-100">
             <td className="px-4 py-2 font-mono text-xs text-slate-600">{student.studentNo}</td>
-            <td className="px-4 py-2 text-slate-800">{student.fullName}</td>
+            <td className="px-4 py-2 text-slate-800">{student.fullName}
+              {student.onLeave && <span className="ml-2 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800" title="Approved leave in Application Management">On leave · {student.onLeave}</span>}</td>
             <td className="px-4 py-2">
               <div role="radiogroup" aria-label={`Attendance of ${student.fullName}`} className="flex gap-1">
                 {STATUSES.map((status) => (

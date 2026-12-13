@@ -7,6 +7,8 @@
     "build": "tsc && node -e \"require('fs').copyFileSync('src/database/schema.sql','dist/database/schema.sql')\"",
     "start": "node dist/main.js",
     "dev": "tsx watch src/main.ts",
+    "two-step:off": "tsx src/modules/security/two-step-off.ts",
+    "backup:restore": "tsx src/modules/backup/restore.ts",
     "test": "node --test --test-concurrency=1"
   },
   "dependencies": {
@@ -20,7 +22,9 @@
     "nodemailer": "^10.3.1",
     "pdfkit": "^0.20.2",
     "pg": "^8.23.1",
-    "uuid": "^10.0.0"
+    "qrcode": "^1.5.4",
+    "uuid": "^10.0.0",
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",
@@ -29,7 +33,9 @@
     "@types/node": "^22.7.5",
     "@types/nodemailer": "^8.0.2",
     "@types/pdfkit": "^0.17.7",
+    "@types/qrcode": "^1.5.5",
     "@types/uuid": "^10.0.0",
+    "@types/ws": "^8.18.2",
     "tsx": "^4.19.1",
     "typescript": "^5.6.3"
   }

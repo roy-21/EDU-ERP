@@ -15,6 +15,8 @@ export const settingsRouter = Router();
 
 // ---- Settings pages, per institution ----------------------------------------
 
+settingsRouter.get("/settings/overview", requirePermissionKey("settings.read"), route(async (req, res) => send(res, 200, await settingsService.overview(req.institutionId as string))));
+
 settingsRouter.get("/settings/:section", route(async (req, res) => {
   const result = await settingsService.get(req.institutionId as string, req.params.section);
   // The old screens read the stored values directly.

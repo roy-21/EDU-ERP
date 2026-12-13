@@ -1,106 +1,143 @@
-
 "use client";
 
 import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { COMPLAINT_STATUS, KIND, OFFICE_PAGE, PRIORITY, complaintsApi, describeEvent } from "@/lib/complaintsApi";
+import { useRealtime } from "@/lib/realtime";
+import { ErrorBanner, StatGrid, SystemShell, formatDateTime, friendlyError } from "@/components/erp/ui";
+import { Pill } from "./_components/CasesPage";
 
-const modules = [
-  { title: "Result Challenge", description: "Review examination results, marks and grading disputes.", icon: "📝", href: "/admin/objection/result-challenge", color: "bg-blue-50" },
-  { title: "Attendance Challenge", description: "Review attendance correction and absence disputes.", icon: "📅", href: "/admin/objection/attendance-challenge", color: "bg-purple-50" },
-  { title: "Payment Issue", description: "Investigate payment failures and transaction mismatches.", icon: "💳", href: "/admin/objection/payment-issue", color: "bg-amber-50" },
-  { title: "Complaint Management", description: "Manage student and guardian complaints.", icon: "📢", href: "/admin/objection/complaint", color: "bg-red-50" },
-  { title: "Appeal Management", description: "Review appeals against previous decisions.", icon: "⚖️", href: "/admin/objection/appeal", color: "bg-indigo-50" },
-  { title: "Resolution Center", description: "Track investigations and final resolutions.", icon: "✅", href: "/admin/objection/resolution", color: "bg-green-50" },
-  { title: "AI Voice Notices", description: "Review AI-generated notices from voice-call interactions.", icon: "🤖", href: "/admin/objection/ai-notices", color: "bg-cyan-50" },
+// The grievance cell at a glance: what is open per kind of case, what is overdue or due first, how
+// quickly the office answers and decides, and what happened last. Everything is live.
+
+const SECTIONS = [
+  { kind: "RESULT", href: OFFICE_PAGE.RESULT, text: "Exam marks the family thinks are wrong." },
+  { kind: "ATTENDANCE", href: OFFICE_PAGE.ATTENDANCE, text: "Absent or late marks the family disputes." },
+  { kind: "PAYMENT", href: OFFICE_PAGE.PAYMENT, text: "Payments that do not show or went to the wrong invoice." },
+  { kind: "COMPLAINT", href: OFFICE_PAGE.COMPLAINT, text: "Anything else, in the family's own words." },
+  { kind: "APPEAL", href: OFFICE_PAGE.APPEAL, text: "Second looks at decided cases." },
 ];
 
-const activities = [
-  { title: "Result challenge submitted", user: "Rahim Ahmed", time: "10 minutes ago", status: "Pending" },
-  { title: "Payment issue updated", user: "Nusrat Jahan", time: "35 minutes ago", status: "Processing" },
-  { title: "Complaint resolved", user: "Sakib Hasan", time: "1 hour ago", status: "Resolved" },
-  { title: "AI voice notice generated", user: "System AI", time: "2 hours ago", status: "Generated" },
-];
-
-const badge = {
-  Pending: "bg-amber-100 text-amber-700",
-  Processing: "bg-blue-100 text-blue-700",
-  Resolved: "bg-green-100 text-green-700",
-  Generated: "bg-purple-100 text-purple-700",
-};
+const hours = (value) => (value === null || value === undefined ? "—" : value < 1 ? "under an hour" : value < 48 ? `${Math.round(value)} h` : `${Math.round(value / 24)} days`);
 
 export default function ObjectionDashboard() {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const load = useCallback(() => complaintsApi.summary().then((result) => { setData(result); setError(""); }).catch((err) => setError(friendlyError(err))), []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  useRealtime((event) => {
+    if (event.type === "complaint" || event.type === "ready") load();
+  });
+
+  const t = data?.totals || {};
+  const d = data?.last90Days || {};
   const stats = [
-    { label: "Total Objections", value: "248", icon: "📋", change: "+12 this month" },
-    { label: "Pending Review", value: "42", icon: "⏳", change: "Needs attention" },
-    { label: "Under Investigation", value: "28", icon: "🔍", change: "Currently active" },
-    { label: "Resolved Cases", value: "178", icon: "✅", change: "This academic year" },
+    { label: "Being handled", value: t.active ?? 0 },
+    { label: "Open, no reply yet", value: t.open ?? 0, color: t.open ? "text-amber-700" : undefined },
+    { label: "Overdue", value: t.overdue ?? 0, color: t.overdue ? "text-red-600" : undefined },
+    { label: "From voice calls, open", value: t.voiceActive ?? 0 },
   ];
+  const byKind = Object.fromEntries((data?.kinds || []).map((k) => [k.kind, k]));
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 md:p-6 space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">Objection Management</h1>
-          <p className="text-sm text-slate-500 mt-1">Manage challenges, complaints, appeals and resolutions.</p>
-        </div>
-        <Link href="/admin/objection/result-challenge" className="bg-blue-600 hover:bg-blue-700 text-white rounded-lg px-4 py-2.5 text-sm font-medium text-center">
-          + New Review
+    <SystemShell title="Objection Management" subtitle="Complaints, challenges to results, attendance and payments, and appeals from guardians and students, followed until they are decided.">
+      <ErrorBanner message={error} />
+      <StatGrid stats={stats} isLoading={!data && !error} />
+
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {SECTIONS.map((s) => {
+          const k = byKind[s.kind];
+          return (
+            <Link key={s.kind} href={s.href} className="rounded-xl border border-slate-200 bg-white p-4 hover:border-blue-300 hover:shadow-sm">
+              <p className="font-semibold text-slate-900">{KIND[s.kind][0]}s</p>
+              <p className="mt-0.5 text-xs text-slate-500">{s.text}</p>
+              {k && (
+                <p className="mt-3 text-sm text-slate-700">
+                  <span className="font-semibold">{k.open + k.inProgress}</span> being handled
+                  {k.overdue > 0 && <span className="font-medium text-red-700"> · {k.overdue} overdue</span>}
+                  <span className="text-slate-500"> · {k.resolved + k.closed} decided</span>
+                </p>
+              )}
+            </Link>
+          );
+        })}
+        <Link href="/admin/objection/resolution" className="rounded-xl border border-slate-200 bg-white p-4 hover:border-blue-300 hover:shadow-sm">
+          <p className="font-semibold text-slate-900">Resolution centre</p>
+          <p className="mt-0.5 text-xs text-slate-500">Every open case of every kind, by due date.</p>
+          <p className="mt-3 text-sm text-slate-700"><span className="font-semibold">{t.active ?? 0}</span> waiting{t.overdue ? <span className="font-medium text-red-700"> · {t.overdue} overdue</span> : null}</p>
+        </Link>
+        <Link href="/admin/objection/ai-notices" className="rounded-xl border border-slate-200 bg-white p-4 hover:border-blue-300 hover:shadow-sm">
+          <p className="font-semibold text-slate-900">AI voice notices</p>
+          <p className="mt-0.5 text-xs text-slate-500">Cases the voice assistant opened during calls.</p>
+          <p className="mt-3 text-sm text-slate-700"><span className="font-semibold">{t.voiceActive ?? 0}</span> being handled</p>
         </Link>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {stats.map((item) => (
-          <div key={item.label} className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex items-center justify-between">
-              <p className="text-sm text-slate-500">{item.label}</p>
-              <span className="text-xl">{item.icon}</span>
-            </div>
-            <h2 className="text-2xl font-bold text-slate-800 mt-3">{item.value}</h2>
-            <p className="text-xs text-slate-400 mt-2">{item.change}</p>
-          </div>
-        ))}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <section className="rounded-xl border border-slate-200 bg-white p-4">
+          <h2 className="font-semibold text-slate-900">Due first</h2>
+          {data && data.dueSoon.length === 0 && <p className="mt-2 text-sm text-slate-500">Nothing is waiting.</p>}
+          <ul className="mt-2 divide-y divide-slate-100">
+            {(data?.dueSoon || []).map((c) => (
+              <li key={c.id} className="py-2">
+                <Link href={c.link} className="block hover:bg-slate-50">
+                  <span className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-slate-900">{c.subject}</span>
+                    <span className="flex gap-1"><Pill map={KIND} value={c.kind} /><Pill map={PRIORITY} value={c.priority} /></span>
+                  </span>
+                  <span className="block text-xs text-slate-500">
+                    {c.referenceNo} · {c.studentName} · {COMPLAINT_STATUS[c.status][0].toLowerCase()}
+                    {c.dueOn && <> · due {c.dueOn}</>}
+                    {c.overdue && <span className="font-medium text-red-700"> · overdue</span>}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-slate-200 bg-white p-4">
+          <h2 className="font-semibold text-slate-900">Last 90 days</h2>
+          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+            <dt className="text-slate-500">Cases raised</dt><dd className="text-right font-medium">{d.raised ?? 0}</dd>
+            <dt className="text-slate-500">Decided</dt><dd className="text-right font-medium">{d.resolved ?? 0}{d.resolved ? ` (${d.resolvedOnTime} on time)` : ""}</dd>
+            <dt className="text-slate-500">Time to first reply</dt><dd className="text-right font-medium">{hours(d.avgFirstResponseHours)}</dd>
+            <dt className="text-slate-500">Time to decide</dt><dd className="text-right font-medium">{d.avgResolveDays === null || d.avgResolveDays === undefined ? "—" : d.avgResolveDays < 1 ? "under a day" : `${d.avgResolveDays} days`}</dd>
+            <dt className="text-slate-500">Families&apos; rating</dt><dd className="text-right font-medium">{d.avgRating ? `${d.avgRating} / 5 (${d.rated})` : "—"}</dd>
+          </dl>
+          {d.outcomes?.length > 0 && (
+            <table className="mt-3 w-full text-sm">
+              <caption className="mb-1 text-left text-xs font-medium text-slate-600">Decisions on challenges and appeals</caption>
+              <thead><tr className="text-left text-xs text-slate-500"><th className="font-medium">Kind</th><th className="text-right font-medium">Accepted</th><th className="text-right font-medium">Partly</th><th className="text-right font-medium">Not accepted</th></tr></thead>
+              <tbody>
+                {["RESULT", "ATTENDANCE", "PAYMENT", "APPEAL", "COMPLAINT"].filter((kind) => d.outcomes.some((o) => o.kind === kind)).map((kind) => {
+                  const n = (outcome) => d.outcomes.find((o) => o.kind === kind && o.outcome === outcome)?.count || 0;
+                  return <tr key={kind} className="border-t border-slate-100"><td className="py-1">{KIND[kind][0]}</td><td className="text-right">{n("ACCEPTED")}</td><td className="text-right">{n("PARTLY")}</td><td className="text-right">{n("REJECTED")}</td></tr>;
+                })}
+              </tbody>
+            </table>
+          )}
+          {data?.activeByCategory?.length > 0 && (
+            <p className="mt-3 text-xs text-slate-600">Open by topic: {data.activeByCategory.map((c) => `${c.label} ${c.count}`).join(" · ")}</p>
+          )}
+        </section>
       </div>
 
-      <div>
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-800">Objection Features</h2>
-            <p className="text-sm text-slate-500">Select a section to manage its applications.</p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-          {modules.map((item) => (
-            <Link key={item.title} href={item.href} className="bg-white border border-slate-200 rounded-xl p-5 hover:border-blue-300 hover:shadow-sm transition group">
-              <div className={`w-12 h-12 ${item.color} rounded-xl flex items-center justify-center text-2xl`}>
-                {item.icon}
-              </div>
-              <div className="flex items-center justify-between mt-4">
-                <h3 className="font-semibold text-slate-800 group-hover:text-blue-600">{item.title}</h3>
-                <span className="text-slate-400 group-hover:text-blue-600">→</span>
-              </div>
-              <p className="text-sm text-slate-500 mt-2 leading-6">{item.description}</p>
-            </Link>
+      <section className="rounded-xl border border-slate-200 bg-white p-4">
+        <h2 className="font-semibold text-slate-900">What happened last</h2>
+        {data && data.recent.length === 0 && <p className="mt-2 text-sm text-slate-500">No cases yet.</p>}
+        <ul className="mt-2 divide-y divide-slate-100 text-sm">
+          {(data?.recent || []).map((r, i) => (
+            <li key={`${r.case.id}-${i}`} className="py-2">
+              <span className="font-medium text-slate-800">{r.authorName}</span> {describeEvent(r, true)} on{" "}
+              <Link href={r.case.link} className="text-blue-700 hover:underline">{r.case.referenceNo}</Link>
+              <span className="text-slate-500"> · {r.case.subject} · {formatDateTime(r.createdAt)}</span>
+            </li>
           ))}
-        </div>
-      </div>
-
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200">
-          <h2 className="font-semibold text-slate-800">Recent Activities</h2>
-          <p className="text-sm text-slate-500 mt-1">Latest objection management activities.</p>
-        </div>
-        <div className="divide-y divide-slate-100">
-          {activities.map((item, index) => (
-            <div key={index} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <p className="font-medium text-sm text-slate-800">{item.title}</p>
-                <p className="text-xs text-slate-400 mt-1">{item.user} · {item.time}</p>
-              </div>
-              <span className={`w-fit px-2.5 py-1 rounded-full text-xs font-medium ${badge[item.status]}`}>{item.status}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
+        </ul>
+      </section>
+    </SystemShell>
   );
 }

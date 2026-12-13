@@ -4,22 +4,32 @@ import { config } from "../../config/environment";
 import { authMiddleware, requirePermissionKey } from "../../middleware/auth.middleware";
 import { route, send } from "../hostel/hostel.common";
 import { SYSTEM_ROLES, isSystemRole } from "../identity/identity.catalog";
-import { Principal, authenticate, changePassword, usersService } from "../identity/identity.service";
+import { Principal, changePassword, loadPrincipal, signIn, signInWithCode, usersService } from "../identity/identity.service";
 import { actorOf } from "../identity/identity.controller";
+import { passwordResetService } from "./password-reset.service";
 
 export const authRouter = Router();
 
 const PORTAL_HOME: Record<string, string> = { STUDENT: "/portal", GUARDIAN: "/portal" };
 
-const session = (principal: Principal) => {
+// Ticked "Keep me signed in": a month on the person's own device. Otherwise a working day.
+const LONG = "30d";
+const SHORT = "8h";
+
+// Whether the session that came with this request is a long one, so the one that replaces it is too.
+export const isLongSession = (req: Request): boolean =>
+  (jwt.decode(String(req.headers.authorization || "").replace(/^Bearer /, "")) as any)?.remember === true;
+
+export const session = (principal: Principal, remember = false) => {
   const token = jwt.sign(
-    { userId: principal.userId, institutionId: principal.institutionId, role: principal.role, email: principal.email, username: principal.username },
+    { userId: principal.userId, institutionId: principal.institutionId, role: principal.role, email: principal.email, username: principal.username, ...(remember ? { remember } : {}) },
     config.jwtSecret,
     // A temporary password only buys enough time to choose a new one.
-    { expiresIn: principal.mustChangePassword ? "15m" : "8h" }
+    { expiresIn: principal.mustChangePassword ? "15m" : remember ? LONG : SHORT }
   );
   return {
     token,
+    remember,
     mustChangePassword: principal.mustChangePassword,
     home: PORTAL_HOME[principal.role] || "/admin",
     user: {
@@ -37,6 +47,19 @@ const session = (principal: Principal) => {
   };
 };
 
+// Between the password and the code the browser holds a ticket. It is signed with another key, so it opens nothing else.
+const TICKET_KEY = `${config.jwtSecret}:two-step`;
+
+// The person whose session came with a request that does not need one.
+const signedInAs = async (req: Request): Promise<string | null> => {
+  try {
+    const decoded: any = jwt.verify(String(req.headers.authorization || "").replace(/^Bearer /, ""), config.jwtSecret);
+    return (await loadPrincipal(String(decoded.userId || ""), Number(decoded.iat || 0))).principal?.userId || null;
+  } catch {
+    return null;
+  }
+};
+
 authRouter.post("/auth/login", route(async (req: Request, res: Response) => {
   const { username, email, password } = req.body || {};
   const identifier = typeof username === "string" && username ? username : email;
@@ -44,7 +67,23 @@ authRouter.post("/auth/login", route(async (req: Request, res: Response) => {
     res.status(400).json({ success: false, statusCode: 400, error: "Username/email and password are required." });
     return;
   }
-  send(res, 200, session(await authenticate(identifier, password)));
+  const remember = req.body.remember === true;
+  const { principal, waitingFor } = await signIn(identifier, password);
+  send(res, 200, principal ? session(principal, remember) : { twoStepRequired: true, ticket: jwt.sign({ ticketFor: waitingFor, remember }, TICKET_KEY, { expiresIn: "5m" }) });
+}));
+
+authRouter.post("/auth/two-step", route(async (req: Request, res: Response) => {
+  let userId = "";
+  let remember = false;
+  try {
+    const ticket: any = jwt.verify(String(req.body?.ticket || ""), TICKET_KEY);
+    userId = String(ticket.ticketFor || "");
+    remember = ticket.remember === true;
+  } catch {
+    res.status(401).json({ success: false, statusCode: 401, error: "This took too long. Type your password again.", code: "TICKET_EXPIRED" });
+    return;
+  }
+  send(res, 200, session(await signInWithCode(userId, req.body?.code), remember));
 }));
 
 // Needs the current password. Every older session ends, so a fresh token is returned.
@@ -55,9 +94,14 @@ authRouter.post("/auth/change-password", route(async (req: Request, res: Respons
     res.status(400).json({ success: false, statusCode: 400, error: "username, currentPassword, and newPassword are required." });
     return;
   }
-  const principal = await changePassword(identifier, currentPassword, newPassword);
-  send(res, 200, { ...session(principal), message: "Password changed successfully." });
+  const principal = await changePassword(identifier, currentPassword, newPassword, await signedInAs(req));
+  send(res, 200, { ...session(principal, isLongSession(req)), message: "Password changed successfully." });
 }));
+
+// A forgotten password. Nobody is signed in by these.
+authRouter.post("/auth/forgot-password", route(async (req: Request, res: Response) => send(res, 200, passwordResetService.ask(req.body?.identifier, req.ip || ""))));
+authRouter.post("/auth/reset-password/look", route(async (req: Request, res: Response) => send(res, 200, await passwordResetService.look(req.body?.token))));
+authRouter.post("/auth/reset-password", route(async (req: Request, res: Response) => send(res, 200, await passwordResetService.choose(req.body?.token, req.body?.newPassword, req.ip || ""))));
 
 authRouter.get("/auth/me", authMiddleware, (req: Request, res: Response): void => {
   const user = req.user!;

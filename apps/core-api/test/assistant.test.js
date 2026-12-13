@@ -9,7 +9,7 @@ const test = require("node:test");
 const { createApp } = require("../dist/app");
 const { postgresService } = require("../dist/database/postgres");
 const { assistantEngine } = require("../dist/modules/assistant/assistant-engine.client");
-const { intentOf, chunkText, termsOf } = require("../dist/modules/assistant/assistant-text");
+const { intentOf, chunkText, termsOf, queryTermsOf, isBanglish, languageOf } = require("../dist/modules/assistant/assistant-text");
 const { createClient, ensureUser, live, removeInstitutions } = require("./hostel-helpers");
 
 let server;
@@ -17,7 +17,7 @@ let baseUrl;
 const clients = [];
 
 // ---- Fake AI Backend -------------------------------------------------------------------
-const ai = { llm: false, down: false, answers: [], extractCalls: 0 };
+const ai = { llm: false, down: false, answers: [], extractCalls: 0, rewrites: [], respell: {}, needsReworded: false };
 let aiServer;
 // ---- Fake SMS provider ------------------------------------------------------------------
 const sms = { fail: false, sent: [] };
@@ -46,12 +46,18 @@ test.before(async () => {
     if (req.url.endsWith("/voice/assistant/answer")) {
       ai.answers.push(body);
       // The fake model "answers" only when a passage mentions the library.
-      const passage = body.passages.find((item) => /library/i.test(item.text));
+      // With needsReworded it plays a small model that only matches a question across languages
+      // when the question is also given reworded.
+      const passage = ai.needsReworded && !(body.reworded || []).length ? null : body.passages.find((item) => /library/i.test(item.text));
       return json(res, 200, { data: passage
         ? { answerable: true, answer: "The library is open until 8 pm on weekdays.", used_source_ids: [passage.id], model: "claude-opus-5-5" }
         : { answerable: false, answer: "", used_source_ids: [], model: "claude-opus-5-5" } });
     }
     if (req.url.endsWith("/voice/assistant/draft")) return json(res, 200, { data: { draft: `Draft: ${body.received_answer}` } });
+    if (req.url.endsWith("/voice/assistant/rewrite")) {
+      ai.rewrites.push(body.question);
+      return json(res, 200, { data: { queries: ai.respell[body.question] || [] } });
+    }
     return json(res, 404, {});
   });
   await new Promise((resolve) => aiServer.listen(0, "127.0.0.1", resolve));
@@ -145,6 +151,16 @@ test("assistant text: change requests, live questions and knowledge questions ar
   const chunks = chunkText(`${"Long paragraph sentence about rules. ".repeat(60)}\n\nShort tail.`);
   assert.ok(chunks.length >= 2 && chunks.every((chunk) => chunk.length <= 1100));
   assert.ok(termsOf("হোস্টেলের গেট কখন বন্ধ হয়?").includes("হোস্টেল"), "Bangla words are found without their endings");
+
+  // Banglish (Bangla in English letters) meets Bangla script on the same sound keys.
+  const passage = new Set(termsOf("সকালের নাস্তা সকাল ৭টা থেকে, রাতের খাবার রাত ৮টা থেকে। লাইব্রেরি খোলা থাকে। হোস্টেল ওয়ার্ডেন"));
+  const shared = (question) => queryTermsOf(question).filter((term) => term.startsWith("~") && passage.has(term));
+  for (const [question, key] of [["sokaler khabar koitai paya jai", "~sklr"], ["rater khabar kokhon dey?", "~rtr"], ["library kobe khola thake", "~lbr"], ["hostel warden ke", "~rdn"]]) {
+    assert.ok(shared(question).includes(key), `"${question}" finds the Bangla passage by sound (${key})`);
+  }
+  assert.ok(isBanglish("sokaler khabar koitai paya jai") && languageOf("rater khabar kokhon dey?") === "bn", "Banglish is answered in Bangla");
+  assert.ok(!isBanglish("When does the hostel gate close?") && languageOf("When does the hostel gate close?") === "en");
+  assert.deepStrictEqual(shared("When does the hostel gate close?"), [], "English questions are not matched by sound");
 });
 
 test("database read-only scope refuses every write", live(async () => {
@@ -235,6 +251,52 @@ test("language model answers only from the passages it is given", live(async () 
   const forwarded = ok(await ask(ctx, "Is the library open on public holidays?"), 201);
   assert.strictEqual(forwarded.status, "ESCALATED");
   setAi({ llm: false });
+}));
+
+test("several documents: each passage carries its date, and a misspelled question is searched again", live(async () => {
+  setAi({ llm: true, down: false, answers: [], rewrites: [], respell: { "how mach is the tution fe": ["How much is the tuition fee?"] } });
+  const ctx = tenant();
+  const old = ok(await upload(ctx, "fees-2025.txt", "Fee chart 2025. The tuition fee is 4,000 taka per month.", "Fee chart 2025"), 201);
+  await waitForDocument(ctx, old.id);
+  const newer = ok(await upload(ctx, "fees-2026.txt", "Fee chart 2026. The tuition fee is 4,500 taka per month.", "Fee chart 2026"), 201);
+  await waitForDocument(ctx, newer.id);
+
+  ok(await ask(ctx, "How much is the tuition fee?"), 201);
+  const sent = ai.answers[ai.answers.length - 1];
+  const titles = sent.passages.map((passage) => passage.title);
+  assert.ok(titles.some((title) => /^Fee chart 2025 \(dated \d{4}-\d{2}-\d{2}\)$/.test(title)), titles.join(" | "));
+  assert.ok(titles.some((title) => /^Fee chart 2026 \(dated \d{4}-\d{2}-\d{2}\)$/.test(title)), "both documents reach the model, each with its date");
+  assert.strictEqual(ai.rewrites.length, 0, "a question that finds passages is not respelled");
+
+  // Nothing matches the misspelled words, so the model respells it and the search runs again.
+  ai.answers = [];
+  ok(await ask(ctx, "how mach is the tution fe"), 201);
+  assert.deepStrictEqual(ai.rewrites, ["how mach is the tution fe"]);
+  assert.ok(ai.answers[0].passages.some((passage) => passage.text.includes("4,500")), "the respelled question found the fee charts");
+  setAi({ llm: false, respell: {} });
+}));
+
+test("a Bangla question about an English passage is asked once more with the question reworded", live(async () => {
+  const question = "library hours কখন?";
+  setAi({ llm: true, down: false, answers: [], rewrites: [], needsReworded: true, respell: { [question]: ["When is the library open?", "লাইব্রেরি কখন খোলা থাকে?"] } });
+  const ctx = tenant();
+  const doc = ok(await upload(ctx, "library.txt", "Library hours. The library is open from 9 am until 8 pm on weekdays.", "Library guide"), 201);
+  await waitForDocument(ctx, doc.id);
+
+  const answer = ok(await ask(ctx, question), 201);
+  assert.strictEqual(answer.status, "ANSWERED");
+  assert.strictEqual(ai.answers.length, 2, "first as asked, then once more");
+  assert.strictEqual(ai.answers[0].reworded, undefined);
+  assert.deepStrictEqual(ai.answers[1].reworded, ["When is the library open?", "লাইব্রেরি কখন খোলা থাকে?"]);
+  assert.strictEqual(ai.answers[1].language, "bn");
+
+  // Same language as the passage: "not answerable" is final, with no extra model calls.
+  ai.answers = [];
+  ai.rewrites = [];
+  assert.strictEqual(ok(await ask(ctx, "Is the library open on weekdays?"), 201).status, "ESCALATED");
+  assert.strictEqual(ai.answers.length, 1);
+  assert.strictEqual(ai.rewrites.length, 0);
+  setAi({ llm: false, respell: {}, needsReworded: false });
 }));
 
 // ---- Unknown questions, review and learning -------------------------------------------

@@ -1,124 +1,107 @@
 "use client";
-import { useState } from "react";
+
+import { useCallback, useState } from "react";
+import Link from "next/link";
+import { structureApi } from "@/lib/academicsApi";
+import { printCards } from "@/lib/idCard";
+import { idCardApi } from "@/lib/peopleApi";
+import { useMe } from "@/lib/useMe";
+import { dayLabel, todayLocal } from "@/components/erp/ExamParts";
+import { CARD_STATE, CardState } from "@/components/erp/IdCardParts";
+import { DataTable, ErrorBanner, NoAccess, SystemShell, filterClass, friendlyError, linkButton, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+import CardDesign from "./CardDesign";
+import CardModal from "./CardModal";
+
+const FILTERS = [["ASKED", "Asked for a card"], ["NONE", CARD_STATE.NONE[0]], ["READY", CARD_STATE.READY[0]], ["GOOD", CARD_STATE.GOOD[0]], ["EXPIRING", CARD_STATE.EXPIRING[0]], ["EXPIRED", CARD_STATE.EXPIRED[0]], ["LOST", CARD_STATE.LOST[0]]];
+const MOST = 60;
+const loadSections = () => structureApi.list("sections");
+
+function Cards() {
+  const [filters, setFilters] = useState({ state: "", sectionId: "", search: "" });
+  const [text, setText] = useState("");
+  const load = useCallback(() => idCardApi.list(filters), [filters]);
+  const { data, error, isLoading, reload } = useData(load);
+  const { data: sections } = useData(loadSections);
+  const [picked, setPicked] = useState([]);
+  const [openId, setOpenId] = useState(null);
+  const [forPrinter, setForPrinter] = useState(false);
+  const [state, setState] = useState({ notice: "", problem: "" });
+  const rows = data?.students || [], open = rows.find((row) => row.id === openId);
+  const chosen = rows.filter((row) => picked.includes(row.id)), withCard = chosen.filter((row) => row.card), without = chosen.filter((row) => !row.card || row.state === "EXPIRED");
+  const filter = (change) => { setFilters({ ...filters, ...change }); setPicked([]); };
+  const run = async (work, message) => {
+    setState({ notice: "", problem: "" });
+    try {
+      const result = await work();
+      setState({ notice: message(result), problem: "" });
+      setPicked([]);
+      reload();
+    } catch (err) {
+      setState({ notice: "", problem: friendlyError(err) });
+    }
+  };
+  const print = () => run(async () => { const pages = await idCardApi.print(withCard.map((row) => row.card.id)); printCards(pages, forPrinter); return pages.cards.length; }, (n) => `${n} card${n === 1 ? "" : "s"} sent to the print window.`);
+  const make = () => run(() => idCardApi.issue({ studentIds: without.map((row) => row.id), replace: true }), (result) => `${result.issued} new card${result.issued === 1 ? "" : "s"} made. Print and hand them over.`);
+  return (
+    <div className="space-y-5">
+      <ErrorBanner message={error || state.problem} />
+      {state.notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700">{state.notice}</p>}
+      <div className="flex flex-wrap gap-2" aria-label="Show">
+        {FILTERS.map(([key, label]) => (
+          <button key={key} aria-pressed={filters.state === key} onClick={() => filter({ state: filters.state === key ? "" : key })} className={`rounded-lg border bg-white px-3 py-2 text-left text-sm ${filters.state === key ? "border-blue-500 text-blue-800" : "border-slate-200 text-slate-700"}`}>
+            <span className="block text-lg font-bold text-slate-900">{data ? data.counts[key] : "—"}</span>{label}
+          </button>
+        ))}
+      </div>
+      <form onSubmit={(event) => { event.preventDefault(); filter({ search: text.trim() }); }} className="flex flex-wrap items-center gap-2">
+        <select aria-label="Section" value={filters.sectionId} onChange={(e) => filter({ sectionId: e.target.value })} className={`${filterClass} max-w-full`}>
+          <option value="">All sections</option>
+          {(sections || []).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+        </select>
+        <input aria-label="Name or student ID" placeholder="Name or student ID" value={text} onChange={(e) => setText(e.target.value)} className={filterClass} />
+        <button type="submit" className={secondaryButton}>Search</button>
+      </form>
+      <div className="flex flex-wrap items-center gap-2">
+        <button onClick={() => setPicked(chosen.length ? [] : rows.slice(0, MOST).map((row) => row.id))} disabled={!rows.length} className={secondaryButton}>{chosen.length ? "Choose none" : rows.length > MOST ? `Choose the first ${MOST}` : "Choose all shown"}</button>
+        <button onClick={make} disabled={!without.length || without.length > MOST} className={`${primaryButton} disabled:opacity-50`}>Make Cards{without.length ? ` (${without.length})` : ""}</button>
+        <button onClick={print} disabled={!withCard.length || withCard.length > MOST} className={`${primaryButton} disabled:opacity-50`}>Print{withCard.length ? ` (${withCard.length})` : ""}</button>
+        <label className="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={forPrinter} onChange={(e) => setForPrinter(e.target.checked)} />For a card printer, one side a page</label>
+      </div>
+      <section className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["Choose", "Student", "Section", "Card", "Good until", "Photo", "Actions"]} isLoading={isLoading && !data} loadError={error} onRetry={reload} hasRows={rows.length > 0} emptyMessage="No students match." minWidth="min-w-[820px]">
+          {rows.map((row) => (
+            <tr key={row.id} className="border-b border-slate-100">
+              <td className="px-4 py-3"><input type="checkbox" aria-label={`Choose ${row.name}`} checked={picked.includes(row.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, row.id] : picked.filter((id) => id !== row.id))} /></td>
+              <td className="px-4 py-3"><span className="font-medium text-slate-800">{row.name}</span><span className="block text-xs text-slate-500">{row.studentNo}</span></td>
+              <td className="px-4 py-3 text-slate-600">{row.section}</td>
+              <td className="px-4 py-3"><CardState state={row.state} />{row.asked && <span className="mt-1 block text-xs text-blue-800">Asked: {row.asked.toLowerCase()}</span>}{row.card && !row.card.printedAt && <span className="mt-1 block text-xs text-slate-500">Not printed yet</span>}</td>
+              <td className="whitespace-nowrap px-4 py-3 text-slate-600">{row.card ? dayLabel(row.card.validUntil) : "—"}</td>
+              <td className="px-4 py-3 text-slate-600">{row.hasPhoto ? "Yes" : "No"}</td>
+              <td className="px-4 py-3"><button onClick={() => setOpenId(row.id)} aria-label={`Open the card of ${row.name}`} className={linkButton}>Open</button></td>
+            </tr>
+          ))}
+        </DataTable>
+      </section>
+      {data?.hasMore && <p className="text-sm text-slate-600">Only the first 500 are shown. Choose a section.</p>}
+      <p className="text-sm text-slate-600">Students ask for a card in their portal; the office decides in <Link href="/admin/application/id-card" className="text-blue-700 underline">ID Card Requests</Link>, and approved ones appear under &quot;Asked for a card&quot;.</p>
+      {open && <CardModal key={`${open.id}-${open.card?.id}-${open.card?.handedAt}`} row={open} onClose={() => setOpenId(null)} onChanged={(notice) => { setState({ notice, problem: "" }); setOpenId(null); reload(); }} />}
+    </div>
+  );
+}
 
 export default function IdManagementPage() {
-  // Card configuration state
-  const [config, setConfig] = useState({
-    showQR: true,
-    showBarcode: false,
-    orientation: "landscape", // landscape or portrait
-    primaryColor: "#1e3a8a", // Institutional Blue
-  });
-
-  const handleToggle = (key) => {
-    setConfig(prev => ({ ...prev, [key]: !prev[key] }));
-  };
-
+  const { can, isReady, me } = useMe();
+  const [tab, setTab] = useState("cards");
+  if (!isReady) return null;
+  if (!can("student.manage_cards")) return <NoAccess />;
   return (
-    <div className="p-6 h-[calc(100vh-4rem)] overflow-y-auto bg-slate-50">
-      <h1 className="text-2xl font-bold text-slate-800 mb-6">Student ID Card Management</h1>
-      
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
-        {/* Left: Settings */}
-        <div className="lg:col-span-1 bg-white p-6 rounded-lg border border-slate-200 h-fit">
-          <h3 className="font-bold text-slate-700 mb-4 border-b pb-2">Card Settings</h3>
-          
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-slate-600">Include QR Code</span>
-              <button onClick={() => handleToggle("showQR")} className={`w-10 h-5 rounded-full transition-colors ${config.showQR ? "bg-blue-600" : "bg-slate-300"}`}>
-                <div className={`w-4 h-4 bg-white rounded-full shadow transform transition-transform ${config.showQR ? "translate-x-5" : "translate-x-1"}`}></div>
-              </button>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-slate-600">Include Barcode</span>
-              <button onClick={() => handleToggle("showBarcode")} className={`w-10 h-5 rounded-full transition-colors ${config.showBarcode ? "bg-blue-600" : "bg-slate-300"}`}>
-                <div className={`w-4 h-4 bg-white rounded-full shadow transform transition-transform ${config.showBarcode ? "translate-x-5" : "translate-x-1"}`}></div>
-              </button>
-            </div>
-
-            <div>
-              <span className="text-sm text-slate-600 block mb-2">Orientation</span>
-              <div className="flex gap-2">
-                <button onClick={() => setConfig(p => ({...p, orientation: "landscape"}))} className={`px-3 py-1.5 text-xs rounded border ${config.orientation === "landscape" ? "bg-blue-50 border-blue-500 text-blue-700" : "border-slate-300"}`}>Landscape</button>
-                <button onClick={() => setConfig(p => ({...p, orientation: "portrait"}))} className={`px-3 py-1.5 text-xs rounded border ${config.orientation === "portrait" ? "bg-blue-50 border-blue-500 text-blue-700" : "border-slate-300"}`}>Portrait</button>
-              </div>
-            </div>
-
-            <div>
-              <span className="text-sm text-slate-600 block mb-2">Card Color</span>
-              <input type="color" value={config.primaryColor} onChange={(e) => setConfig(p => ({...p, primaryColor: e.target.value}))} className="w-full h-10 rounded cursor-pointer" />
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Live Preview */}
-        <div className="lg:col-span-2 bg-slate-100 p-8 flex items-center justify-center rounded-lg border border-dashed border-slate-300">
-          
-          {/* The ID Card UI */}
-          <div className={`bg-white shadow-2xl rounded-xl overflow-hidden flex ${config.orientation === "landscape" ? "w-[500px] h-[280px]" : "w-[320px] h-[450px] flex-col"}`}>
-            {/* Header */}
-            <div className="h-8 flex items-center px-4 text-white text-xs font-bold" style={{ backgroundColor: config.primaryColor }}>
-              <span className="flex-1">PRESTIGE UNIVERSITY</span>
-              <span>STUDENT IDENTITY CARD</span>
-            </div>
-            
-            <div className="flex-1 flex p-4 gap-4">
-              {/* Left Content */}
-              <div className="flex-1 flex flex-col justify-between">
-                <div>
-                  <p className="text-[10px] text-slate-500 uppercase tracking-wider">Name</p>
-                  <p className="text-sm font-bold text-slate-800 mt-0.5">IMRAN AHMED</p>
-                </div>
-                <div className="space-y-2 mt-4">
-                  <div>
-                    <p className="text-[10px] text-slate-500">Department</p>
-                    <p className="text-xs font-semibold text-slate-700">Computer Science</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-slate-500">Session</p>
-                    <p className="text-xs font-semibold text-slate-700">2021-2025</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-slate-500">Blood Group</p>
-                    <p className="text-xs font-semibold text-slate-700">B+</p>
-                  </div>
-                </div>
-              </div>
-              
-              {/* Right Content: Avatar & QR/Barcode */}
-              <div className="flex flex-col items-center justify-between w-28">
-                {/* Placeholder Avatar */}
-                <div className="w-20 h-24 rounded-lg bg-slate-200 border-2 border-slate-300 flex items-center justify-center text-2xl text-slate-400">
-                  👤
-                </div>
-                
-                {/* QR Code Box */}
-                {config.showQR && (
-                  <div className="w-20 h-20 bg-slate-100 border border-slate-200 rounded flex items-center justify-center">
-                    <svg className="w-16 h-16 text-slate-800" viewBox="0 0 24 24" fill="currentColor"><path d="M3 11h2v2H3zm4 0h2v2H7zm4 0h2v2h-2zm4 0h2v2h-2zm4 0h2v2h-2zM3 15h2v2H3zm4 0h2v2H7zm4 0h2v2h-2zm4 0h2v2h-2zm4 0h2v2h-2z"/></svg>
-                  </div>
-                )}
-                
-                {/* Barcode Box */}
-                {config.showBarcode && (
-                  <div className="w-24 h-10 bg-white border border-slate-200 rounded flex items-center justify-center overflow-hidden">
-                    <div className="flex gap-px h-5">
-                      {[...Array(30)].map((_, i) => (
-                        <div key={i} className={`w-[2px] h-full ${i % 3 === 0 ? "bg-slate-900" : i % 3 === 1 ? "bg-slate-300" : "bg-slate-900"}`}></div>
-                      ))}
-                    </div>
-                    <p className="text-[8px] text-slate-600 tracking-[0.2em] mt-0.5">STU-0001 2025</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-        </div>
+    <SystemShell title="Student ID Cards" subtitle="Design the card once, then make, print and replace cards for a section or one student.">
+      <div role="tablist" className="flex gap-2 border-b border-slate-200">
+        {[["cards", "Cards"], ["design", "Design"]].map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={`px-4 py-2 text-sm font-medium ${tab === key ? "border-b-2 border-blue-600 text-blue-700" : "text-slate-500 hover:text-slate-700"}`}>{label}</button>
+        ))}
       </div>
-    </div>
+      {tab === "cards" ? <Cards /> : <CardDesign institution={me?.institutionName || "Your institution"} today={todayLocal()} />}
+    </SystemShell>
   );
 }

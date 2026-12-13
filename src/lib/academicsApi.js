@@ -26,10 +26,45 @@ export const studentsApi = {
   get: (id) => api.get(`/students/${encodeURIComponent(id)}`),
   create: (body) => api.post("/students", body),
   update: (id, body) => api.put(`/students/${id}`, body),
-  setStatus: (id, status, reason) => api.post(`/students/${id}/status`, { status, reason }),
+  setStatus: (id, status, reason, sectionId) => api.post(`/students/${id}/status`, { status, reason, ...(sectionId !== undefined ? { sectionId } : {}) }),
   move: (studentIds, toSectionId) => api.post("/students/move", { studentIds, toSectionId }),
   createAccount: (id) => api.post(`/students/${id}/account`, {}),
   createGuardianAccount: (id) => api.post(`/students/${id}/guardian-account`, {}),
+  admissionForm: () => api.get("/students/admission-form"),
+  saveAdmissionForm: (body) => api.put("/students/admission-form", body),
+  checkDuplicates: (body) => api.post("/students/check-duplicates", body),
+  verify: (id, note) => api.post(`/students/${id}/verify`, { note }),
+  uploadDocument: (id, body) => api.post(`/students/${id}/documents`, body),
+  document: (id, documentId) => api.get(`/students/${id}/documents/${documentId}`),
+  removeDocument: (id, documentId) => api.delete(`/students/${id}/documents/${documentId}`),
+  lifelong: (id, school) => api.get(`/students/${encodeURIComponent(id)}/lifelong${school ? `?school=${encodeURIComponent(school)}` : ""}`),
+  portfolio: (id) => api.get(`/students/${id}/portfolio`),
+  addPortfolioItem: (id, body) => api.post(`/students/${id}/portfolio/items`, body),
+  verifyPortfolioItem: (id, itemId, verification, note) => api.post(`/students/${id}/portfolio/items/${itemId}/verify`, { verification, note }),
+  portfolioEvidence: (id, evidenceId) => api.get(`/students/${id}/portfolio/evidence/${evidenceId}`),
+  saveHealthProfile: (id, body) => api.put(`/students/${id}/health/profile`, body),
+  addVaccination: (id, body) => api.post(`/students/${id}/health/vaccinations`, body),
+  addCheckup: (id, body) => api.post(`/students/${id}/health/checkups`, body),
+  removeHealthEntry: (id, kind, entryId) => api.delete(`/students/${id}/health/${kind}/${entryId}`),
+};
+
+export const transfersApi = {
+  list: () => api.get("/transfers"),
+  requestOut: (studentId, body) => api.post(`/students/${studentId}/transfer-out`, body),
+  issueCode: (studentId) => api.post(`/students/${studentId}/transfer-code`, {}),
+  lookup: (permanentId) => api.get(`/registry/lookup${qs({ permanentId })}`),
+  requestAccess: (body) => api.post("/registry/access", body),
+  decide: (id, decision, note) => api.post(`/registry/access-requests/${id}/decide`, { decision, note }),
+  withdraw: (id) => api.post(`/registry/access-requests/${id}/withdraw`, {}),
+  record: (permanentId) => api.get(`/registry/students/${encodeURIComponent(permanentId)}`),
+  document: (permanentId, documentId) => api.get(`/registry/students/${encodeURIComponent(permanentId)}/documents/${documentId}`),
+};
+
+export const promotionApi = {
+  rules: () => api.get("/promotions/rules"),
+  saveRule: (body) => api.put("/promotions/rules", body),
+  preview: (sectionId) => api.get(`/promotions/sections/${sectionId}`),
+  apply: (sectionId, body) => api.post(`/promotions/sections/${sectionId}/apply`, body),
 };
 
 export const teachingApi = {

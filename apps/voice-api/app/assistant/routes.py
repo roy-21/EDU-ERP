@@ -47,6 +47,8 @@ class AnswerRequest(BaseModel):
     language: str = Field(default="en", pattern="^(en|bn)$")
     institution: str = Field(default="", max_length=200)
     passages: List[PassageIn] = Field(min_length=1, max_length=12)
+    # The question reworded in the other language, when it and the passages differ in language.
+    reworded: List[str] = Field(default_factory=list, max_length=2)
 
 
 class DraftRequest(BaseModel):
@@ -94,11 +96,13 @@ def extract(req: ExtractRequest, _=Depends(require_service)):
 def embed(req: EmbedRequest, _=Depends(require_service)):
     if not embeddings.is_configured():
         raise HTTPException(status_code=503, detail="No embedding model is ready (set ASSISTANT_EMBED_PROVIDER=ollama and pull bge-m3, or set VOYAGE_API_KEY).")
+    llm.start_usage()
     try:
         vectors = embeddings.embed(req.texts, req.input_type)
     except Exception as err:
+        llm.take_usage()
         raise HTTPException(status_code=503, detail=f"The embedding model failed: {err.__class__.__name__}")
-    return ok({"vectors": vectors, "model": embeddings.model()})
+    return ok({"vectors": vectors, "model": embeddings.model(), "usage": llm.take_usage()})
 
 
 def _llm_errors(err: Exception):
@@ -117,19 +121,41 @@ def _llm_errors(err: Exception):
 def answer(req: AnswerRequest, _=Depends(require_service)):
     if not llm.is_configured():
         raise HTTPException(status_code=503, detail=llm.why_not_configured())
+    llm.start_usage()
     try:
-        result = llm.answer(req.question, req.language, req.institution, [p.model_dump() for p in req.passages])
+        result = llm.answer(req.question, req.language, req.institution, [p.model_dump() for p in req.passages],
+                            [text[:300] for text in req.reworded])
     except Exception as err:
+        llm.take_usage()
         _llm_errors(err)
-    return ok(result)
+    return ok({**result, "usage": llm.take_usage()})
+
+
+class RewriteRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/rewrite")
+def rewrite(req: RewriteRequest, _=Depends(require_service)):
+    if not llm.is_configured():
+        raise HTTPException(status_code=503, detail=llm.why_not_configured())
+    llm.start_usage()
+    try:
+        queries = llm.rewrite(req.question)
+    except Exception as err:
+        llm.take_usage()
+        _llm_errors(err)
+    return ok({"queries": queries, "usage": llm.take_usage()})
 
 
 @router.post("/draft")
 def draft(req: DraftRequest, _=Depends(require_service)):
     if not llm.is_configured():
         raise HTTPException(status_code=503, detail=llm.why_not_configured())
+    llm.start_usage()
     try:
         text = llm.draft(req.question, req.received_answer, req.language)
     except Exception as err:
+        llm.take_usage()
         _llm_errors(err)
-    return ok({"draft": text})
+    return ok({"draft": text, "usage": llm.take_usage()})

@@ -8,13 +8,20 @@ export const CRUMBS = [{ href: "/admin/voice-ai", label: "AI Voice & Message Ass
 // Every section of the assistant, with the permission that opens it (null = anyone).
 export const SECTIONS = [
   { href: "/admin/voice-ai", label: "Home", permission: null },
-  { href: "/admin/voice-ai/assistant", label: "Analytics", permission: "voice-ai.view_analytics" },
+  { href: "/admin/voice-ai/assistant/workspace", label: "My Workspace", permission: "voice-ai.answer_questions" },
   { href: "/admin/voice-ai/assistant/ask", label: "Ask", permission: null },
+  { href: "/admin/voice-ai/assistant/review", label: "Knowledge Review", permission: "voice-ai.review_knowledge" },
+  { href: "/admin/voice-ai/assistant/escalations", label: "Question Workflow", permission: ["voice-ai.manage_escalations", "voice-ai.reassign_questions", "voice-ai.view_history"] },
+  { href: "/admin/voice-ai/assistant/verify", label: "AI Verification", permission: "voice-ai.verify_answers" },
   { href: "/admin/voice-ai/assistant/knowledge", label: "Knowledge Base", permission: ["voice-ai.manage_knowledge", "voice-ai.review_knowledge"] },
-  { href: "/admin/voice-ai/assistant/review", label: "Review", permission: "voice-ai.review_knowledge" },
-  { href: "/admin/voice-ai/assistant/escalations", label: "Forwarded Questions", permission: "voice-ai.manage_escalations" },
   { href: "/admin/voice-ai/assistant/setup", label: "Responsible Persons", permission: "voice-ai.manage_escalations" },
+  { href: "/admin/voice-ai/assistant/leave", label: "Leave", permission: ["voice-ai.answer_questions", "voice-ai.manage_leave"] },
+  { href: "/admin/voice-ai/assistant", label: "Analytics", permission: "voice-ai.view_analytics" },
+  { href: "/admin/voice-ai/assistant/performance", label: "Team Performance", permission: "voice-ai.view_analytics" },
+  { href: "/admin/voice-ai/assistant/usage", label: "Token Usage", permission: "voice-ai.view_token_usage" },
   { href: "/admin/voice-ai/assistant/calls", label: "Voice Calls", permission: "voice-ai.view_analytics" },
+  { href: "/admin/voice-ai/routing/callbacks", label: "Call-back Requests", permission: "voice-ai.manage_callbacks" },
+  { href: "/admin/system/role-permission", label: "Roles & Permissions", permission: "system.manage_roles" },
 ];
 
 export function SectionTabs({ can }) {

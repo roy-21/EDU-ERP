@@ -1,16 +1,13 @@
 import { Router, Request, Response } from "express";
-import { v4 as uuidv4 } from "uuid";
 import { db } from "../../database/db";
 import { requirePermissionKey } from "../../middleware/auth.middleware";
-import { HostelError, route, send } from "../hostel/hostel.common";
-import { usersService } from "../identity/identity.service";
+import { route, send } from "../hostel/hostel.common";
 import { postgresService } from "../../database/postgres";
-import { actorOf } from "../identity/identity.controller";
 
 export const erpRouter = Router();
 
 // ==========================================
-// ALL 32 INSTITUTIONAL ERP MODULES
+// ALL 32 CERIMS MODULES
 // ==========================================
 export const ALL_32_MODULES = [
   { id: "system", name: "1. System Configuration & RBAC", category: "Governance", icon: "⚙️" },
@@ -24,7 +21,7 @@ export const ALL_32_MODULES = [
   { id: "examination", name: "9. Examination & Grading", category: "Academics", icon: "📑" },
   { id: "finance", name: "10. Finance, Billing & Fees", category: "Finance", icon: "💳" },
   { id: "hr", name: "11. HR Management & Payroll", category: "HR", icon: "🧑‍💼" },
-  { id: "library", name: "12. Library Catalog & LMS", category: "Academics", icon: "📚" },
+  { id: "library", name: "12. Library & Digital Repository", category: "Academics", icon: "📚" },
   { id: "hostel", name: "13. Hostel & Accommodation", category: "Operations", icon: "🛏️" },
   { id: "transport", name: "14. Transport & Fleet Management", category: "Operations", icon: "🚌" },
   { id: "notice", name: "15. Notice Board & Bulletins", category: "Communication", icon: "📢" },
@@ -34,7 +31,7 @@ export const ALL_32_MODULES = [
   { id: "scholarship", name: "19. Scholarships & Financial Aid", category: "Finance", icon: "🎗️" },
   { id: "inventory", name: "20. Inventory & Assets", category: "Operations", icon: "📦" },
   { id: "lms", name: "21. Learning Management (LMS)", category: "Academics", icon: "💻" },
-  { id: "research", name: "22. Research & Grants", category: "Academics", icon: "🔬" },
+  { id: "research", name: "15. Research Management", category: "Academics", icon: "🔬" },
   { id: "voting", name: "23. Voting & Elections", category: "Governance", icon: "🗳️" },
   { id: "workflow", name: "24. Automated Workflow Engine", category: "Operations", icon: "🔄" },
   { id: "reports", name: "25. Institutional Reports & BI", category: "Analytics", icon: "📊" },
@@ -97,33 +94,7 @@ erpRouter.get("/overview/kpis", route(async (req: Request, res: Response) => {
 // ==========================================
 // 10. GUARDIANS & CREDENTIALS
 // ==========================================
-erpRouter.get("/guardians", requirePermissionKey("guardian.read"), (req: Request, res: Response): void => {
-  const instId = (req as any).institutionId || "inst-001";
-  const guardians = db.guardians.filter(g => g.institutionId === instId);
-  res.status(200).json({ success: true, statusCode: 200, data: guardians });
-});
-
-erpRouter.post("/guardians/provision", requirePermissionKey("guardian.create"), route(async (req: Request, res: Response) => {
-  const instId = req.institutionId as string;
-  const { fullName, phone, email, wardStudentId, relationship } = req.body || {};
-  if (!fullName) throw new HostelError(400, "Full name is required.");
-  const account = await usersService.create(actorOf(req), { fullName, phone, email, role: "GUARDIAN" });
-
-  const newGuardian = {
-    id: uuidv4(),
-    institutionId: instId,
-    fullName,
-    email: account.user.email || "",
-    phone: phone || "",
-    relationship: relationship || "Guardian",
-    wardStudentId: wardStudentId || "",
-    portalUsername: account.user.username,
-    status: "ACTIVE" as const
-  };
-  db.guardians.push(newGuardian);
-
-  send(res, 201, { guardian: newGuardian, credentials: { username: account.user.username, ...account.credentials, mustChangePassword: true } });
-}));
+// Guardians have their own module now (modules/guardians).
 
 // Finance, HR, library and notices have their own modules now.
 erpRouter.get("/transport/routes", requirePermissionKey("transport.read"), (req: Request, res: Response): void => {

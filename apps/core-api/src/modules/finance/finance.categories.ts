@@ -1,0 +1,1 @@
+export const FEE_CATEGORIES = ["TUITION", "ADMISSION", "EXAM", "LAB", "LIBRARY", "TRANSPORT", "DEVELOPMENT", "FINE", "OTHER"] as const;

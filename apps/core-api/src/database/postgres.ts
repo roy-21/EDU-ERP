@@ -3,10 +3,20 @@ import { Pool, PoolClient } from "pg";
 import fs from "fs";
 import path from "path";
 import { seedIdentity } from "../modules/identity/identity.seed";
+import { applySchema } from "./schema-migration";
 
 const SCHEMA_MIGRATION_LOCK = 7420001;
 
 const readOnlyScope = new AsyncLocalStorage<boolean>();
+
+// A busy server (for example a local AI model using every CPU core) can take several seconds
+// to open a new database connection, so the wait is generous and idle connections are kept
+// a while instead of being reopened for each request.
+const CONNECT_TIMEOUT_MS = Number(process.env.DB_CONNECT_TIMEOUT_MS) || 15_000;
+const IDLE_TIMEOUT_MS = Number(process.env.DB_IDLE_TIMEOUT_MS) || 60_000;
+
+export const databaseUrl = () =>
+  process.env.ERP_DATABASE_URL || process.env.DATABASE_URL || "postgresql://erp_user:erp_secret@localhost:5432/erp_db";
 
 // The Voice & Message Assistant Backend writes call sessions and transcripts straight to the
 // shared database, as its own login with rights on those two tables only. Row Level Security
@@ -19,10 +29,22 @@ const ensureVoiceServiceRole = async (client: PoolClient) => {
     END $$`);
   const alter = (await client.query("SELECT format('ALTER ROLE voice_service WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD %L', $1::text) AS sql", [password])).rows[0].sql;
   await client.query(alter);
-  await client.query("GRANT USAGE ON SCHEMA public TO voice_service");
-  await client.query("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM voice_service");
-  await client.query("GRANT SELECT, INSERT, UPDATE ON voice_sessions, voice_turns TO voice_service");
+  // Together, so a call in progress never meets the moment between taking the rights away and giving them back.
+  await client.query("BEGIN");
+  try {
+    await client.query("GRANT USAGE ON SCHEMA public TO voice_service");
+    await client.query("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM voice_service");
+    await client.query("GRANT SELECT, INSERT, UPDATE ON voice_sessions, voice_turns TO voice_service");
+    await client.query("COMMIT");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  }
 };
+
+// PostgreSQL closed a connection nobody was using, for example because it was restarted. The pool
+// opens a new one when it is needed; without a listener here the whole server would stop.
+const lostConnection = (err: Error) => console.warn("[PostgreSQL] A free connection was closed:", err.message);
 
 class PostgresDatabaseService {
   private pool: Pool | null = null;
@@ -31,19 +53,17 @@ class PostgresDatabaseService {
   private connectionString: string;
 
   constructor() {
-    const connectionString =
-      process.env.ERP_DATABASE_URL ||
-      process.env.DATABASE_URL ||
-      "postgresql://erp_user:erp_secret@localhost:5432/erp_db";
+    const connectionString = databaseUrl();
     this.connectionString = connectionString;
 
     try {
       this.pool = new Pool({
         connectionString,
-        connectionTimeoutMillis: 3000,
-        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+        idleTimeoutMillis: IDLE_TIMEOUT_MS,
         max: 20
       });
+      this.pool.on("error", lostConnection);
     } catch (err: any) {
       console.warn("Failed to initialize PostgreSQL pool:", err.message);
     }
@@ -59,7 +79,7 @@ class PostgresDatabaseService {
     try {
       client = await this.pool.connect();
       this.isConnected = true;
-      console.log("✅ [PostgreSQL] Connected successfully to Core ERP Database.");
+      console.log("✅ [PostgreSQL] Connected successfully to the CERIMS database.");
 
       // Run Schema Migration
       const schemaPath = path.join(__dirname, "schema.sql");
@@ -67,15 +87,16 @@ class PostgresDatabaseService {
         const schemaSql = fs.readFileSync(schemaPath, "utf-8");
         // Servers starting together take turns, so their migrations cannot collide.
         await client.query("SELECT pg_advisory_lock($1)", [SCHEMA_MIGRATION_LOCK]);
+        let changed = false;
         try {
-          await client.query(schemaSql);
+          changed = await applySchema(client, schemaSql);
           // Inside the lock, so two servers starting together cannot seed twice.
           await seedIdentity(client);
           await ensureVoiceServiceRole(client);
         } finally {
           await client.query("SELECT pg_advisory_unlock($1)", [SCHEMA_MIGRATION_LOCK]);
         }
-        console.log("✅ [PostgreSQL] Database schema tables migrated successfully.");
+        console.log(changed ? "✅ [PostgreSQL] Database schema tables migrated successfully." : "✅ [PostgreSQL] Database schema is up to date.");
       }
 
       // Seed Initial Institution if empty
@@ -86,7 +107,7 @@ class PostgresDatabaseService {
           VALUES ('018e3d8f-74a0-7b3e-8c1d-612a4b89ef12', 'DU', 'Dhaka University Campus', 'University', 'BDT', 'ACTIVE');
           
           INSERT INTO system_settings (institution_id, system_name, support_email, currency)
-          VALUES ('018e3d8f-74a0-7b3e-8c1d-612a4b89ef12', 'NextGen Institutional ERP System', 'support@institution.edu', 'BDT');
+          VALUES ('018e3d8f-74a0-7b3e-8c1d-612a4b89ef12', 'CERIMS', 'support@institution.edu', 'BDT');
         `);
         console.log("🌱 [PostgreSQL] Seeded default institution record.");
       }
@@ -95,7 +116,7 @@ class PostgresDatabaseService {
     } catch (err: any) {
       this.isConnected = false;
       console.warn(
-        `⚠️ [PostgreSQL Offline] Could not connect to PostgreSQL at localhost:5432 (${err.message}).`
+        `⚠️ [PostgreSQL Offline] Could not connect to PostgreSQL, or could not prepare its tables (${err.message}).`
       );
       console.log(
         "💡 [Production Note] Run 'docker compose up -d erp-postgres' to enable full PostgreSQL persistence."
@@ -108,6 +129,11 @@ class PostgresDatabaseService {
 
   public isLive(): boolean {
     return this.isConnected;
+  }
+
+  // Connections this server holds: open, free, and requests waiting for one.
+  public poolStats(): { open: number; free: number; waiting: number; max: number } {
+    return { open: this.pool?.totalCount || 0, free: this.pool?.idleCount || 0, waiting: this.pool?.waitingCount || 0, max: this.pool?.options.max || 0 };
   }
 
   public async query(text: string, params?: any[]): Promise<any> {
@@ -124,11 +150,12 @@ class PostgresDatabaseService {
     if (!this.readOnlyPool) {
       this.readOnlyPool = new Pool({
         connectionString: this.connectionString,
-        connectionTimeoutMillis: 3000,
-        idleTimeoutMillis: 10000,
+        connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+        idleTimeoutMillis: IDLE_TIMEOUT_MS,
         max: 5,
         options: "-c default_transaction_read_only=on",
       });
+      this.readOnlyPool.on("error", lostConnection);
     }
     return readOnlyScope.run(true, work);
   }

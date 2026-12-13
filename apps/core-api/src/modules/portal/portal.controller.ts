@@ -12,20 +12,32 @@ import { attendanceService, examsService } from "../academics/teaching.service";
 import { financeReports } from "../finance/finance.service";
 import { noticesService } from "../notice/notice.service";
 import { loansService } from "../library/library.service";
+import { studentLeaveService } from "./student-leave.service";
+import { offeredKind } from "./student-requests.service";
+import { studentRequestsService } from "./student-requests.service";
+import { workflowsService } from "../workflow/definitions.service";
+import { applicationsService } from "../applications/applications.service";
+import { lifelongService } from "../academics/lifelong.service";
+import { Owner, portfolioService } from "../academics/portfolio.service";
+import { childService } from "./child.service";
+import { chatService } from "../chat/chat.service";
+import { feePaymentsService } from "../finance/finance-online.service";
+import { complaintsService, Raiser } from "../complaints/complaints.service";
+import { guardiansService } from "../guardians/guardians.service";
 
 // The student and guardian portal. A student sees their own record; a guardian sees only
 // the students linked to them. Other students' ids from the browser are never trusted.
 export const portalRouter = Router();
 
-const isStudent = (req: Request) => req.user?.role === "STUDENT" && req.user.linkedType === "STUDENT" && Boolean(req.user.linkedId);
-const isGuardian = (req: Request) => req.user?.role === "GUARDIAN";
+export const isStudent = (req: Request) => req.user?.role === "STUDENT" && req.user.linkedType === "STUDENT" && Boolean(req.user.linkedId);
+export const isGuardian = (req: Request) => req.user?.role === "GUARDIAN";
 
-const portalUser = (req: Request, res: Response, next: NextFunction) => {
+export const portalUser = (req: Request, res: Response, next: NextFunction) => {
   if (isStudent(req) || isGuardian(req)) return next();
   res.status(403).json({ success: false, statusCode: 403, error: "The portal is for student and guardian accounts." });
 };
 
-const studentOnly = (req: Request, res: Response, next: NextFunction) => {
+export const studentOnly = (req: Request, res: Response, next: NextFunction) => {
   if (isStudent(req)) return next();
   res.status(403).json({ success: false, statusCode: 403, error: "Only the student can do this." });
 };
@@ -46,7 +58,7 @@ const wardsOf = async (req: Request): Promise<Ward[]> =>
   )).rows.map((row: any) => ({ studentId: row.student_id, name: row.academic_name || row.hostel_name || row.account_name || row.student_id, relationship: row.relationship }));
 
 // Whose records this request is about. A guardian picks a ward with ?student=, checked against their links.
-const subjectOf = async (req: Request): Promise<string> => {
+export const subjectOf = async (req: Request): Promise<string> => {
   if (isStudent(req)) return req.user!.linkedId as string;
   const wards = await wardsOf(req);
   if (wards.length === 0) throw new HostelError(404, "No students are linked to this guardian account yet. Ask the institution to link them.");
@@ -72,7 +84,13 @@ portalRouter.get("/portal/me", portalUser, route(async (req, res) => {
   const wards = isGuardian(req) ? await wardsOf(req) : [];
   const studentId = isGuardian(req) && wards.length === 0 ? null : await subjectOf(req);
   const allocation = hostelEnabled(req) && studentId ? await myAllocation(req) : null;
+  // A student of the institution (an academic record), not only a hostel resident.
+  const enrolled = studentId
+    ? Boolean((await postgresService.query("SELECT 1 FROM acad_students WHERE institution_id = $1 AND LOWER(student_no) = LOWER($2)", [req.institutionId, studentId])).rows[0])
+    : false;
   send(res, 200, {
+    enrolled,
+    tenantKind: req.user!.tenantKind || "EDUCATION",
     fullName: req.user!.fullName,
     username: req.user!.username,
     role: req.user!.role,
@@ -118,10 +136,133 @@ portalRouter.get("/portal/academics", portalUser, route(async (req, res) => {
   });
 }));
 
+// The child at a glance: subjects with teachers, results against the class, quizzes, assignments,
+// attendance, skills, what to work on and what is going well. For the student or a guardian's ward.
+// Messages between a guardian and the child's teachers. Guardians only; the child is checked by subjectOf.
+const guardianOnly = (req: Request, res: Response, next: NextFunction) => {
+  if (isGuardian(req)) return next();
+  res.status(403).json({ success: false, statusCode: 403, error: "Messages to teachers are for guardian accounts." });
+};
+const guardianCaller = (req: Request) => ({ institutionId: req.institutionId as string, userId: req.user!.userId, fullName: req.user!.fullName });
+
+portalRouter.get("/portal/chat/teachers", guardianOnly, route(async (req, res) => {
+  send(res, 200, await chatService.guardianTeachers(guardianCaller(req), await subjectOf(req)));
+}));
+
+portalRouter.get("/portal/chat/teachers/:teacherId", guardianOnly, route(async (req, res) => {
+  send(res, 200, await chatService.guardianThread(guardianCaller(req), await subjectOf(req), String(req.params.teacherId), req.query.before));
+}));
+
+portalRouter.post("/portal/chat/teachers/:teacherId/messages", guardianOnly, route(async (req, res) => {
+  send(res, 201, await chatService.guardianSend(guardianCaller(req), await subjectOf(req), String(req.params.teacherId), req.body?.body));
+}));
+
+portalRouter.get("/portal/overview", portalUser, route(async (req, res) => {
+  send(res, 200, await childService.overview(req.institutionId as string, await subjectOf(req)));
+}));
+// A month of attendance, day by day: class days, absences, leave, holidays and off days.
+portalRouter.get("/portal/attendance/calendar", portalUser, route(async (req, res) => {
+  send(res, 200, await childService.attendanceMonth(req.institutionId as string, await subjectOf(req), typeof req.query.month === "string" ? req.query.month : undefined));
+}));
+// The weekly class routine of the student's section.
+portalRouter.get("/portal/routine", portalUser, route(async (req, res) => {
+  send(res, 200, await childService.routine(req.institutionId as string, await subjectOf(req)));
+}));
+
+// The student's whole record at every institution, for the student or a guardian's ward.
+portalRouter.get("/portal/record", portalUser, route(async (req, res) => {
+  const { rows } = await postgresService.query(
+    "SELECT identity_id FROM acad_students WHERE institution_id = $1 AND LOWER(student_no) = LOWER($2)",
+    [req.institutionId, await subjectOf(req)]
+  );
+  if (!rows[0]?.identity_id) return send(res, 200, { enrolled: false });
+  send(res, 200, { enrolled: true, ...(await lifelongService.record(rows[0].identity_id, { institutionId: req.institutionId as string, owner: true, canHealth: false, canFinance: false, school: typeof req.query.school === "string" ? req.query.school : null })) });
+}));
+
+// Skills, achievements and the public profile, kept by the student (or a guardian for their ward).
+const ownerOf = async (req: Request): Promise<Owner> => {
+  const { rows } = await postgresService.query(
+    "SELECT identity_id FROM acad_students WHERE institution_id = $1 AND LOWER(student_no) = LOWER($2)", [req.institutionId, await subjectOf(req)]);
+  if (!rows[0]?.identity_id) throw new HostelError(404, "No student record is linked to this account.");
+  return { identityId: rows[0].identity_id, institutionId: req.institutionId as string, userId: req.user!.userId, email: req.user!.email || req.user!.username || "" };
+};
+
+portalRouter.get("/portal/portfolio", portalUser, route(async (req, res) => send(res, 200, await portfolioService.mine(await ownerOf(req)))));
+portalRouter.post("/portal/portfolio/items", portalUser, route(async (req, res) => send(res, 201, await portfolioService.saveItem(await ownerOf(req), req.body))));
+portalRouter.put("/portal/portfolio/items/:id", portalUser, route(async (req, res) => send(res, 200, await portfolioService.saveItem(await ownerOf(req), req.body, req.params.id))));
+portalRouter.delete("/portal/portfolio/items/:id", portalUser, route(async (req, res) => send(res, 200, await portfolioService.removeItem(await ownerOf(req), req.params.id))));
+portalRouter.post("/portal/portfolio/items/:id/evidence", portalUser, route(async (req, res) => send(res, 201, await portfolioService.addEvidence(await ownerOf(req), req.params.id, req.body))));
+portalRouter.delete("/portal/portfolio/evidence/:id", portalUser, route(async (req, res) => send(res, 200, await portfolioService.removeEvidence(await ownerOf(req), req.params.id))));
+portalRouter.get("/portal/portfolio/evidence/:id", portalUser, route(async (req, res) => send(res, 200, await portfolioService.evidenceFile((await ownerOf(req)).identityId, req.params.id))));
+portalRouter.put("/portal/portfolio/profile", portalUser, route(async (req, res) => send(res, 200, await portfolioService.saveProfile(await ownerOf(req), req.body))));
+
 // Tuition and other fees billed through finance, for the student or a guardian's ward.
 portalRouter.get("/portal/fees", portalUser, route(async (req, res) => {
-  if (!req.user!.modules.includes("finance")) return send(res, 200, { invoices: [], payments: [], totalOutstanding: 0, totalOverdue: 0 });
-  send(res, 200, await financeReports.statement(req.institutionId as string, await subjectOf(req)));
+  if (!req.user!.modules.includes("finance")) return send(res, 200, { invoices: [], payments: [], totalOutstanding: 0, totalOverdue: 0, online: { bkash: false }, onlinePayments: [] });
+  const studentNo = await subjectOf(req);
+  const [statement, online, onlinePayments] = await Promise.all([
+    financeReports.statement(req.institutionId as string, studentNo),
+    feePaymentsService.availability(req.institutionId as string),
+    feePaymentsService.ofStudent(req.institutionId as string, studentNo),
+  ]);
+  send(res, 200, { ...statement, online, onlinePayments });
+}));
+
+// Complaints the student or guardian raised about this student, followed to a resolution.
+const complaintsOn = (req: Request, res: Response, next: NextFunction) => {
+  if (req.user!.modules.includes("objection")) return next();
+  res.status(404).json({ success: false, statusCode: 404, error: "Complaints are not handled here." });
+};
+const raiserOf = (req: Request): Raiser => ({
+  institutionId: req.institutionId as string, userId: req.user!.userId, role: req.user!.role, name: req.user!.fullName || req.user!.username || "",
+});
+
+portalRouter.get("/portal/complaints", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 200, await complaintsService.mine(raiserOf(req), await subjectOf(req)));
+}));
+portalRouter.post("/portal/complaints", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 201, await complaintsService.raise(raiserOf(req), await subjectOf(req), req.body));
+}));
+portalRouter.get("/portal/complaints/options", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 200, await complaintsService.options(raiserOf(req), await subjectOf(req), req.query.kind));
+}));
+portalRouter.post("/portal/complaints/:id/appeal", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 201, await complaintsService.appeal(raiserOf(req), await subjectOf(req), String(req.params.id), req.body?.reason));
+}));
+portalRouter.get("/portal/complaints/:id", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 200, await complaintsService.mineOne(raiserOf(req), await subjectOf(req), String(req.params.id)));
+}));
+portalRouter.post("/portal/complaints/:id/replies", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 201, await complaintsService.raiserReply(raiserOf(req), await subjectOf(req), String(req.params.id), req.body?.body));
+}));
+portalRouter.post("/portal/complaints/:id/reopen", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 200, await complaintsService.reopen(raiserOf(req), await subjectOf(req), String(req.params.id), req.body?.reason));
+}));
+portalRouter.post("/portal/complaints/:id/close", portalUser, complaintsOn, route(async (req, res) => {
+  send(res, 200, await complaintsService.raiserClose(raiserOf(req), await subjectOf(req), String(req.params.id), req.body));
+}));
+
+// Messages and meeting invitations from the school to this guardian (module "guardian").
+const guardianModule = (req: Request, res: Response, next: NextFunction) => {
+  if (isGuardian(req) && req.user!.modules.includes("guardian")) return next();
+  res.status(404).json({ success: false, statusCode: 404, error: "Nothing from the school here." });
+};
+portalRouter.get("/portal/school", guardianModule, route(async (req, res) => {
+  send(res, 200, await guardiansService.inbox(req.institutionId as string, req.user!.userId));
+}));
+portalRouter.post("/portal/school/messages/:id/read", guardianModule, route(async (req, res) => {
+  send(res, 200, await guardiansService.readMessage(req.institutionId as string, req.user!.userId, String(req.params.id)));
+}));
+portalRouter.post("/portal/school/meetings/:id/answer", guardianModule, route(async (req, res) => {
+  send(res, 200, await guardiansService.answer(req.institutionId as string, req.user!.userId, String(req.params.id), req.body));
+}));
+
+// A guardian (or the student) pays one invoice, or part of it, with bKash. The answer is the
+// bKash checkout address to send the browser to.
+portalRouter.post("/portal/fees/invoices/:id/pay", portalUser, route(async (req, res) => {
+  if (!req.user!.modules.includes("finance")) throw new HostelError(404, "Fees are not used here.");
+  const payer = { userId: req.user!.userId, role: req.user!.role, name: req.user!.fullName || req.user!.username || "" };
+  send(res, 200, await feePaymentsService.start(req.institutionId as string, payer, await subjectOf(req), String(req.params.id), req.body?.amount));
 }));
 
 // Notices for this account's audience: students or guardians.
@@ -230,4 +371,59 @@ portalRouter.post("/hostel/allocations/:id/account", requirePermission("manage_a
     linkedId: allocation.student_id,
   });
   send(res, 201, { user: { id: result.user.id, username: result.user.username, status: result.user.status, createdAt: toIso(result.user.createdAt) }, credentials: result.credentials });
+}));
+
+// ---- Leave: the student, or a linked guardian, applies; it goes through Application Management --
+
+const subjectName = async (req: Request, studentNo: string) => {
+  if (isStudent(req)) return req.user!.fullName || studentNo;
+  return (await wardsOf(req)).find((item) => item.studentId.toLowerCase() === studentNo.toLowerCase())?.name || studentNo;
+};
+
+// Leave from classes is part of attendance: without that module there are no classes to miss.
+const attendanceOn = (req: Request, res: Response, next: NextFunction) => {
+  if (req.user?.modules.includes("attendance")) return next();
+  res.status(403).json({ success: false, statusCode: 403, error: "Your institution does not use attendance and leave." });
+};
+
+portalRouter.get("/portal/leaves", portalUser, attendanceOn, route(async (req, res) => {
+  const studentNo = await subjectOf(req);
+  send(res, 200, { types: studentLeaveService.types(), leaves: await studentLeaveService.ofStudent(req.institutionId as string, studentNo) });
+}));
+portalRouter.post("/portal/leaves", portalUser, attendanceOn, route(async (req, res) => {
+  const studentNo = await subjectOf(req);
+  const actor = { ...actorOf(req), fullName: req.user!.fullName || req.user!.username || "" };
+  send(res, 201, await studentLeaveService.apply(actor, isStudent(req) ? "STUDENT" : "GUARDIAN", studentNo, await subjectName(req, studentNo), req.body));
+}));
+portalRouter.post("/portal/leaves/:id/cancel", portalUser, attendanceOn, route(async (req, res) => {
+  send(res, 200, await studentLeaveService.cancel(actorOf(req), await subjectOf(req), req.params.id));
+}));
+
+// Transcript, certificate, ID card, hostel seat, scholarship and grievance requests.
+portalRouter.get("/portal/requests", portalUser, route(async (req, res) => {
+  const studentNo = await subjectOf(req);
+  send(res, 200, { kinds: studentRequestsService.kinds(req.user!.modules), requests: await studentRequestsService.ofStudent(req.institutionId as string, studentNo),
+    // Requests of the institution's own design, with what this person may send.
+    workflows: await workflowsService.startable(req.institutionId as string, isStudent(req) ? "STUDENT" : "GUARDIAN"),
+    workflowRequests: (await workflowsService.ofStudent(req.institutionId as string, studentNo)).map(({ appliedByUser, ...item }: any) => ({ ...item, mine: appliedByUser === req.user!.userId })),
+  });
+}));
+portalRouter.post("/portal/workflows/:id", portalUser, route(async (req, res) => {
+  const studentNo = await subjectOf(req);
+  const actor = { ...actorOf(req), fullName: req.user!.fullName || req.user!.username || "" };
+  send(res, 201, await workflowsService.start(actor, req.params.id, req.body, { role: isStudent(req) ? "STUDENT" : "GUARDIAN", studentNo, studentName: await subjectName(req, studentNo) }));
+}));
+portalRouter.post("/portal/workflow-requests/:id/cancel", portalUser, route(async (req, res) => {
+  const id = await workflowsService.applicationOf(req.institutionId as string, await subjectOf(req), req.params.id);
+  await applicationsService.cancel(actorOf(req), id);
+  send(res, 200, { cancelled: true });
+}));
+portalRouter.post("/portal/requests", portalUser, route(async (req, res) => {
+  if (!offeredKind(String(req.body?.kind || ""), req.user!.modules)) throw new HostelError(403, "Your institution does not offer this kind of request.");
+  const studentNo = await subjectOf(req);
+  const actor = { ...actorOf(req), fullName: req.user!.fullName || req.user!.username || "" };
+  send(res, 201, await studentRequestsService.apply(actor, isStudent(req) ? "STUDENT" : "GUARDIAN", studentNo, await subjectName(req, studentNo), req.body));
+}));
+portalRouter.post("/portal/requests/:id/cancel", portalUser, route(async (req, res) => {
+  send(res, 200, await studentRequestsService.cancel(actorOf(req), await subjectOf(req), req.params.id));
 }));

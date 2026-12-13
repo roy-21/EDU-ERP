@@ -1,6 +1,6 @@
+import { redirect } from "next/navigation";
 
-import SettingsList from "../_components/SettingsList";
-
+// The old list of links, now the Settings front page itself.
 export default function SettingsFeaturesPage() {
-  return <SettingsList />;
+  redirect("/admin/settings");
 }

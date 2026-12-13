@@ -1,7 +1,5 @@
+import { ReportGroup } from "@/components/erp/ReportParts";
 
-import ReportList from "../_components/ReportList";
-import { reportPages } from "../_components/reportData";
-
-export default function StudentReportPage() {
-  return <ReportList config={reportPages.studentReport} />;
+export default function Page() {
+  return <ReportGroup group="student" title="Student Reports" subtitle="Lists, numbers and results of students." />;
 }

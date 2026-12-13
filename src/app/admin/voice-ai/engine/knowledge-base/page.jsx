@@ -1,6 +1,5 @@
+import { redirect } from "next/navigation";
 
-import VoiceAIWorkspace from "../../_components/VoiceAIWorkspace";
-
-export default function KnowledgeBasePage() {
-  return <VoiceAIWorkspace pageKey="knowledgeBase" />;
+export default function Page() {
+  redirect("/admin/voice-ai/assistant/knowledge");
 }

@@ -1,162 +1,188 @@
 "use client";
-import { useState } from "react";
 
-const mockScans = [
-  { id: 1, type: "RFID", code: "RFID-001234", item: "Introduction to Algorithms", action: "Borrow", user: "Imran Ahmed", time: "2024-01-20 14:30", status: "success" },
-  { id: 2, type: "QR", code: "QR-BOOK-0056", item: "Database Systems", action: "Return", user: "Susmita Das", time: "2024-01-20 14:15", status: "success" },
-  { id: 3, type: "RFID", code: "RFID-001236", item: "Machine Learning", action: "Gate Check", user: "Unknown", time: "2024-01-20 13:00", status: "alert" },
-];
+import { useCallback, useState } from "react";
+import { structureApi } from "@/lib/academicsApi";
+import { lib, openBlob } from "@/lib/libraryApi";
+import { useMe } from "@/lib/useMe";
+import { label } from "@/components/erp/QuickForm";
+import { ScanBox, ScanResult } from "@/components/erp/LibraryViews";
+import { DataTable, ErrorBanner, NoAccess, SystemShell, filterClass, formatDateTime, friendlyError, linkButton, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+
+// QR and RFID: print QR labels for copies and library cards for readers, tie RFID tags to copies,
+// watch the exit gate, and see every scan.
+const TABS = [["labels", "QR labels"], ["cards", "Library cards"], ["rfid", "RFID tagging"], ["gate", "Exit gate"], ["log", "Scan log"]];
+
+function Labels({ setError }) {
+  const [search, setSearch] = useState("");
+  const [books, setBooks] = useState([]);
+  const find = async (value) => {
+    setSearch(value);
+    try {
+      setBooks(value.trim().length > 1 ? await lib.books({ search: value }) : []);
+    } catch (err) {
+      setError(friendlyError(err));
+    }
+  };
+  const print = (params, name) => openBlob(lib.labels(params), name).catch((err) => setError(friendlyError(err)));
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <p className="text-sm text-slate-600">Each label carries the copy&apos;s accession number as a QR code, with the title and call number. 24 labels fit an A4 sheet (3 × 8).</p>
+      <div className="flex flex-wrap gap-2">
+        <input aria-label="Find a title" value={search} onChange={(e) => find(e.target.value)} placeholder="Find a title to print its copies' labels" className={`${filterClass} min-w-[18rem]`} />
+        <button onClick={() => print({}, "all-labels.pdf")} className={secondaryButton}>Print every copy&apos;s label</button>
+      </div>
+      {books.length > 0 && (
+        <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
+          {books.map((book) => (
+            <li key={book.id} className="flex items-center justify-between gap-3 px-3 py-2">
+              <span>{book.title} <span className="text-slate-500">· {book.totalCopies} copies</span></span>
+              <button onClick={() => print({ bookId: book.id }, "labels.pdf")} className={linkButton}>Print labels</button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function Cards({ setError }) {
+  const load = useCallback(() => structureApi.list("sections"), []);
+  const { data: sections } = useData(load);
+  const [sectionId, setSectionId] = useState("");
+  const print = (params) => openBlob(lib.cards(params), "library-cards.pdf").catch((err) => setError(friendlyError(err)));
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <p className="text-sm text-slate-600">A card shows the reader&apos;s name and ID with a QR code (S:&lt;student ID&gt; or T:&lt;employee no.&gt;) that the desk scans. Ten cards fit an A4 sheet. Students also see their card in the portal.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <select aria-label="Section" value={sectionId} onChange={(e) => setSectionId(e.target.value)} className={filterClass}>
+          <option value="">All active students</option>
+          {(sections || []).map((s) => <option key={s.id} value={s.id}>{s.programName} · {s.sessionName} · {s.termLabel || "Term"} {s.termNo} {s.name}</option>)}
+        </select>
+        <button onClick={() => print({ type: "STUDENT", sectionId })} className={primaryButton}>Print student cards</button>
+        <button onClick={() => print({ type: "TEACHER" })} className={secondaryButton}>Print teacher cards</button>
+      </div>
+    </section>
+  );
+}
+
+// Tag a copy: scan its QR label, then read the tag with the RFID reader.
+function Tagging({ setError }) {
+  const [copy, setCopy] = useState(null);
+  const [done, setDone] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const step = async (code) => {
+    setBusy(true);
+    setError("");
+    try {
+      if (!copy) setCopy(await lib.copy(code));
+      else {
+        const saved = await lib.updateCopy(copy.id, { rfidTag: code });
+        setDone((list) => [{ ...saved }, ...list].slice(0, 20));
+        setCopy(null);
+      }
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <p className="text-sm text-slate-600">1. Scan the copy&apos;s QR label. 2. Hold the RFID tag on the reader. The tag is then that copy&apos;s, for the desk, self-checkout, stock checks and the gate.</p>
+      {copy && <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">Copy <span className="font-mono">{copy.accessionNo}</span> — {copy.title}{copy.rfidTag ? ` (now ${copy.rfidTag}; a new read replaces it)` : ""}. Now read its tag.
+        <button onClick={() => setCopy(null)} className={`${linkButton} ml-3`}>Start again</button></p>}
+      <ScanBox key={copy ? "tag" : "copy"} onScan={step} busy={busy} source={copy ? "RFID" : "QR"} label={copy ? "RFID tag" : "Copy's QR label"} />
+      {done.length > 0 && (
+        <ul className="space-y-1 text-sm">
+          {done.map((c) => <li key={c.id} className="text-green-800">✓ <span className="font-mono">{c.accessionNo}</span> {c.title} → <span className="font-mono">{c.rfidTag}</span></li>)}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+// The exit gate: each tag leaving is checked; a copy that was not lent raises an alarm.
+function Gate({ setError }) {
+  const [last, setLast] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const check = async (code, source) => {
+    setBusy(true);
+    try {
+      setLast(await lib.gate({ code, source }));
+    } catch (err) {
+      setError(friendlyError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+      <p className="text-sm text-slate-600">Leave this screen open on the gate computer with the RFID reader. Every tag read is checked against the loans; alarms are kept in the scan log.</p>
+      <ScanBox onScan={check} busy={busy} source="RFID" label="Tag at the gate" />
+      {last && <ScanResult result={last} big />}
+    </section>
+  );
+}
+
+function ScanLog() {
+  const [filters, setFilters] = useState({ action: "", result: "" });
+  const load = useCallback(() => lib.scans(filters), [filters]);
+  const { data, error, isLoading } = useData(load);
+  const rows = data || [];
+  return (
+    <section className="space-y-3">
+      <ErrorBanner message={error} />
+      <div className="flex flex-wrap gap-2">
+        <select aria-label="Where" value={filters.action} onChange={(e) => setFilters({ ...filters, action: e.target.value })} className={filterClass}>
+          <option value="">Everywhere</option><option value="ISSUE">Lending</option><option value="RETURN">Returns</option><option value="LOOKUP">Look-ups</option>
+          <option value="GATE">Gate</option><option value="STOCK">Stock checks</option><option value="SELF_ISSUE">Self-checkout</option>
+        </select>
+        <select aria-label="Result" value={filters.result} onChange={(e) => setFilters({ ...filters, result: e.target.value })} className={filterClass}>
+          <option value="">Any result</option><option value="OK">OK</option><option value="ALERT">Alerts</option><option value="REFUSED">Refused</option><option value="UNKNOWN">Unknown code</option>
+        </select>
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["When", "Where", "Reader", "Code", "Result", "What happened", "By"]} isLoading={isLoading} hasRows={rows.length > 0} emptyMessage="No scans yet.">
+          {rows.map((row) => (
+            <tr key={row.id} className="border-b border-slate-100">
+              <td className="whitespace-nowrap px-4 py-2">{formatDateTime(row.at)}</td>
+              <td className="px-4 py-2">{label(row.action)}</td>
+              <td className="px-4 py-2">{label(row.source)}</td>
+              <td className="px-4 py-2 font-mono text-xs">{row.code}</td>
+              <td className={`px-4 py-2 font-medium ${row.result === "OK" ? "text-green-700" : row.result === "ALERT" || row.result === "REFUSED" ? "text-red-700" : "text-slate-600"}`}>{label(row.result)}</td>
+              <td className="px-4 py-2">{row.message}</td>
+              <td className="px-4 py-2 text-xs">{row.by}</td>
+            </tr>
+          ))}
+        </DataTable>
+      </div>
+    </section>
+  );
+}
 
 export default function QrRfidPage() {
-  const [activeTab, setActiveTab] = useState("scan");
-  const [scanInput, setScanInput] = useState("");
-  const [scans, setScans] = useState(mockScans);
-  const [isScanning, setIsScanning] = useState(false);
-
-  const handleScan = () => {
-    if (!scanInput) return;
-    setIsScanning(true);
-    setTimeout(() => {
-      const newScan = {
-        id: Date.now(),
-        type: scanInput.startsWith("RFID") ? "RFID" : "QR",
-        code: scanInput,
-        item: "Scanned Book",
-        action: "Borrow",
-        user: "Current User",
-        time: new Date().toLocaleString(),
-        status: "success"
-      };
-      setScans([newScan, ...scans]);
-      setScanInput("");
-      setIsScanning(false);
-    }, 1000);
-  };
-
+  const { can, isReady } = useMe();
+  const [tab, setTab] = useState("labels");
+  const [error, setError] = useState("");
+  if (isReady && !can("library.read")) return <NoAccess />;
+  const desk = can("library.create", "library.update");
+  const tabs = TABS.filter(([key]) => desk || key === "labels");
   return (
-    <div className="p-6 h-[calc(100vh-4rem)] overflow-y-auto bg-slate-50">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-800">QR Code & RFID</h1>
-        <p className="text-sm text-slate-500 mt-1">Scan, generate, and manage QR codes and RFID tags</p>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-1 bg-white border border-slate-200 rounded-lg p-1 mb-6 w-fit">
-        {["scan", "generate", "history"].map(tab => (
-          <button key={tab} onClick={() => setActiveTab(tab)} className={`px-4 py-2 rounded-md text-sm font-medium ${activeTab === tab ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
-            {tab === "scan" ? "📡 Scan" : tab === "generate" ? "🔍 Generate" : "📋 History"}
-          </button>
+    <SystemShell title="QR & RFID" subtitle="Every copy has a QR label with its accession number; an RFID tag can be added. Desk, gate, self-checkout and stock checks read both."
+      crumbs={[{ href: "/admin/library", label: "Library" }]}>
+      <ErrorBanner message={error} onDismiss={() => setError("")} />
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="QR and RFID">
+        {tabs.map(([key, name]) => (
+          <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${tab === key ? "bg-blue-700 text-white" : "border border-slate-300 bg-white text-slate-700"}`}>{name}</button>
         ))}
       </div>
-
-      {activeTab === "scan" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white rounded-lg border border-slate-200 p-6">
-            <h3 className="font-bold text-slate-700 mb-4">Scan QR / RFID</h3>
-            <div className="mb-4">
-              <input
-                type="text"
-                value={scanInput}
-                onChange={(e) => setScanInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleScan()}
-                className="w-full px-4 py-3 text-sm border-2 border-blue-200 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                placeholder="Scan or6 place cursor here and scan..."
-                autoFocus
-              />
-            </div>
-            <button onClick={handleScan} disabled={!scanInput || isScanning} className="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium text-sm disabled:opacity-50">
-              {isScanning ? "⏳ Processing..." : "📡 Process Scan"}
-            </button>
-            <div className="mt-4 p-4 bg-slate-50 rounded-lg border border-slate-200">
-              <p className="text-xs text-slate-5`">💡 Supported formats: QR Code, Barcode, RFID Tag</p>
-              <p className="text-xs text-slate-500 mt-1">Auto-detect: The system will recognize the format automatically</p>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-lg border border-slate-200 p-6">
-            <h3 className="font-bold text-slate-700 mb-4">Recent Scans9</h3>
-            <div className="space-y-3 max-h-[400px] overflow-y-auto">
-              {scans.map(scan => (
-                <div key={scan.id} className={`p-3 rounded-lg border ${scan.status === "alert" ? "bg-red-50 border-red-200" : "bg-slate-50 border-slate-200"}`}>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${scan.type === "RFID" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"}`}>{scan.type}</span>
-                    <span className="text-xs text-slate-400">{scan.time}</span>
-                  </div>
-                  <p className="text-sm font-mono text-slate-700">{scan.code}</p>
-                  <p className="text-xs text-slate-500">{scan.item} • {scan.action} • {scan.user}</p>
-                  {scan.status === "alert" && <p className="text-xs text-red-600 font-medium mt-1">⚠️ Alert: Unauthorized removal attempt</p>}
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === "generate" && (
-        <div className="bg-white rounded-lg border border-slate-200 p-6">
-          <h3 className="font-bold text-slate-700 mb-4">Generate QR Codes / RFID Tags</h3>
-          <div className="grid grid-cols-2 gap-6">
-            <div>
-              <h4 className="font-medium text-slate-700 mb-3">📚 Book QR Codes</h4>
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs text-slate-500 mb-1">Select Books</label>
-                  <select className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500">
-                    <option>All books without QR</option>
-                    <option>Specific book...</option>
-                  </select>
-                </div>
-                <button className="w-full px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-medium">🔍 Generate QR Codes</button>
-                <button className="w-full px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 text-sm font-medium">📡 Generate RFID Tags</button>
-              </div>
-            </div>
-            <div>
-              <h4 className="font-medium text-slate-700 mb-3">👤 Student Library Cards</h4>
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs text-slate-500 mb-1">Select Students</label>
-                  <select className="w-full px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500">
-                    <option>All students</option>
-                    <option>Students without card</option>
-                  </select>
-                </div>
-                <button className="w-full px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 text-sm font-medium">🪪 Generate Library Cards</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === "history" && (
-        <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead>
-                <tr className="bg-slate-50">
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase">Time</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase">Type</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase">Code</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase">Item</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase">User</th>
-                  <th className="text-center px-4 py-3 text-xs font-semibold text-slate-500 uppercase">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {scans.map(scan => (
-                  <tr key={scan.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 text-sm text-slate-600">{scan.time}</td>
-                    <td className="px-4 py-3"><span className={`px-2 py-0.5 rounded text-xs font-medium ${scan.type === "RFID" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"}`}>{scan.type}</span></td>
-                    <td className="px-4 py-3 text-sm font-mono text-slate-700">{scan.code}</td>
-                    <td className="px-4 py-3 text-sm text-slate-600">{scan.item}</td>
-                    <td className="px-4 py-3 text-sm text-slate-600">{scan.user}</td>
-                    <td className="px-4 py-3 text-center"><span className={`px-2 py-0.5 rounded-full text-xs font-medium ${scan.status === "success" ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>{scan.status}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </div>
+      {tab === "labels" && <Labels setError={setError} />}
+      {tab === "cards" && desk && <Cards setError={setError} />}
+      {tab === "rfid" && desk && <Tagging setError={setError} />}
+      {tab === "gate" && desk && <Gate setError={setError} />}
+      {tab === "log" && desk && <ScanLog />}
+      <p className="text-xs text-slate-500">Readers that act as a keyboard (most USB QR, barcode and desktop RFID readers) work without any setup: click the box and scan.</p>
+    </SystemShell>
   );
 }

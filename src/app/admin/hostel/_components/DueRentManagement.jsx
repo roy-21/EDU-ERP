@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useCallback, useDeferredValue, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -53,6 +54,7 @@ const reminderMessage = (result) => {
 };
 
 export default function DueRentManagement() {
+  const w = useWords();
   const { has } = useHostelPermissions();
   const [search, setSearch] = useState("");
   const [filters, setFilters] = useState({
@@ -164,7 +166,7 @@ export default function DueRentManagement() {
             aria-label="Search due rent"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search by student name or ID..."
+            placeholder={w("Search by student name or ID...")}
             className={`w-full md:max-w-xs ${filterClass}`}
           />
           <select aria-label="Filter by building" value={filters.buildingId} onChange={setFilter("buildingId")} className={filterClass}>

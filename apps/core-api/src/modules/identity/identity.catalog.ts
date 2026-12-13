@@ -27,7 +27,7 @@ export const MODULES: ModuleDefinition[] = [
   m("examination", "Examination & Grading", "Academics", "📑", 1500),
   m("finance", "Finance, Billing & Fees", "Finance", "💳", 2000),
   m("hr", "HR Management & Payroll", "HR", "🧑‍💼", 1500),
-  m("library", "Library Catalog & LMS", "Academics", "📚", 800),
+  m("library", "Library & Digital Repository", "Academics", "📚", 800),
   m("hostel", "Hostel & Accommodation", "Operations", "🛏️", 2500),
   m("transport", "Transport & Fleet Management", "Operations", "🚌", 1200),
   m("notice", "Notice Board & Bulletins", "Communication", "📢", 0, true),
@@ -37,7 +37,7 @@ export const MODULES: ModuleDefinition[] = [
   m("scholarship", "Scholarships & Financial Aid", "Finance", "🎗️", 800),
   m("inventory", "Inventory & Assets", "Operations", "📦", 1000),
   m("lms", "Learning Management (LMS)", "Academics", "💻", 2000),
-  m("research", "Research & Grants", "Academics", "🔬", 1000),
+  m("research", "Research Management", "Academics", "🔬", 1000),
   m("voting", "Voting & Elections", "Governance", "🗳️", 500),
   m("workflow", "Automated Workflow Engine", "Operations", "🔄", 1500),
   m("reports", "Institutional Reports & BI", "Analytics", "📊", 1500),
@@ -47,6 +47,8 @@ export const MODULES: ModuleDefinition[] = [
   m("document", "Document Management Vault", "Operations", "📁", 800),
   m("import-export", "Data Import & Export Hub", "Infrastructure", "💾", 500),
   m("monitoring", "Live System Monitoring & Audit", "Infrastructure", "📈", 800),
+  // For education authorities (ministry, boards, division/district/upazila offices) only.
+  m("oversight", "Regional & National Oversight", "Authority", "🏛️", 5000),
   m("settings", "System & Security Settings", "Governance", "🔒", 0, true),
 ];
 
@@ -103,13 +105,135 @@ export const MODULE_FEATURES: Record<string, { feature: string; permissions: { a
       { action: "manage_assets", label: "Assign, return, repair and dispose of assets" },
     ] },
   ],
+  "ai-analytics": [
+    { feature: "Early warning", permissions: [
+      { action: "view_all", label: "See every student's early-warning score (a teacher always sees the students of their own classes)" },
+    ] },
+  ],
+  oversight: [
+    { feature: "Links with institutions", permissions: [
+      { action: "manage_links", label: "Ask institutions to link, and withdraw or end links (institutions always decide whether to accept)" },
+      { action: "allocate", label: "Run the resource allocator and approve its results" },
+    ] },
+  ],
+  library: [
+    { feature: "Digital library", permissions: [
+      { action: "manage_digital", label: "Upload, edit and publish e-books and repository items, and review submissions (anyone who can view the library may submit)" },
+    ] },
+    { feature: "Stock", permissions: [
+      { action: "stock_check", label: "Run stock checks with the scanner and mark unseen copies missing" },
+    ] },
+  ],
+  // document.read opens the files of departments and the office.
+  document: [
+    { feature: "Personal documents", permissions: [
+      { action: "view_people", label: "See and keep the documents of students and teachers (each look is logged)" },
+    ] },
+  ],
+  scholarship: [
+    { feature: "Money", permissions: [
+      { action: "manage_payments", label: "Record sponsors' money and mark scholarship payments paid" },
+    ] },
+  ],
+  lms: [
+    { feature: "Assignments and quizzes", permissions: [
+      { action: "manage_all", label: "Run every class's assignments, quizzes and gradebook (a class's own teacher always runs it)" },
+      { action: "view_all", label: "See every class's assignments, quizzes, marks and similarity reports" },
+    ] },
+  ],
+  classroom: [
+    { feature: "Digital classroom", permissions: [
+      { action: "manage_content", label: "Manage the lessons of every class (a class's own teacher always manages it)" },
+      { action: "moderate", label: "Moderate every class's discussion: pin, close and hide" },
+      { action: "view_analytics", label: "See every class's progress and learning analytics" },
+    ] },
+    { feature: "Class routine", permissions: [
+      { action: "manage_routine", label: "Set each section's weekly class routine" },
+    ] },
+  ],
+  attendance: [
+    { feature: "Academic calendar", permissions: [
+      { action: "manage_calendar", label: "Set holidays, exam days, events and the weekly off days" },
+    ] },
+  ],
+  teacher: [
+    { feature: "Teachers' work", permissions: [
+      { action: "view_workload", label: "See every teacher's workload and set the limits" },
+      { action: "manage_feedback", label: "Run students' feedback about teaching and see the answers (never who wrote them)" },
+    ] },
+  ],
+  student: [
+    { feature: "Student identity", permissions: [
+      { action: "verify", label: "Verify a student's identity and issue the permanent Student ID; correct a verified identity" },
+      { action: "view_sensitive", label: "See birth registration, NID, medical details and admission papers (each look is logged)" },
+      { action: "manage_admission_form", label: "Choose required admission fields and add the institution's own fields" },
+    ] },
+    { feature: "Skills and portfolio", permissions: [
+      { action: "verify_portfolio", label: "Verify students' skills and achievements, and record ones the institution awarded" },
+    ] },
+    { feature: "Health records", permissions: [
+      { action: "health", label: "See and record health records: allergies, conditions, vaccinations and checkups (each look is logged)" },
+    ] },
+    { feature: "Transfers", permissions: [
+      { action: "transfer", label: "Release students on transfer (decide transfer requests), issue transfer codes, and decide other institutions' requests to see a record" },
+    ] },
+    { feature: "ID cards", permissions: [
+      { action: "manage_cards", label: "Design, issue, print and replace student ID cards" },
+    ] },
+    { feature: "Promotion", permissions: [
+      { action: "promote", label: "Decide promotions (promote, on condition, detain, graduate) and set the promotion rules" },
+    ] },
+  ],
+  // Anyone signed in sees their own applications and the steps waiting for them; these go further.
+  application: [
+    { feature: "Application Management", permissions: [
+      { action: "view_all", label: "See every application and its flow" },
+      { action: "manage_flows", label: "Set up the signature and approval flow of each application type" },
+    ] },
+    { feature: "Student requests", permissions: [
+      { action: "process_documents", label: "Decide and issue transcript, certificate and ID card requests" },
+      { action: "process_scholarships", label: "Decide scholarship applications and mark them awarded" },
+      { action: "handle_grievances", label: "Decide and resolve grievances (objections)" },
+    ] },
+  ],
   // Anyone signed in to an institution that subscribes can ask the assistant; these cover running it.
   "voice-ai": [
-    { feature: "AI knowledge assistant", permissions: [
+    { feature: "Responsible person's workspace", permissions: [
+      { action: "answer_questions", label: "Receive forwarded questions, answer and correct them, see their own workflow, and apply for leave" },
+    ] },
+    { feature: "Knowledge and review", permissions: [
       { action: "manage_knowledge", label: "Upload and remove the assistant's documents" },
-      { action: "review_knowledge", label: "Review, edit and approve answers before the assistant learns them" },
-      { action: "manage_escalations", label: "Set up responsible persons and handle forwarded questions" },
-      { action: "view_analytics", label: "See assistant analytics and every question asked" },
+      { action: "review_knowledge", label: "Review answers: accept them or ask for a correction, before the assistant learns them" },
+      { action: "verify_answers", label: "Mark the assistant's answers correct or incorrect (internal check)" },
+    ] },
+    { feature: "Forwarding and assignment", permissions: [
+      { action: "manage_escalations", label: "Set up responsible persons and categories, and handle forwarded questions" },
+      { action: "reassign_questions", label: "Forward and reassign questions to another responsible person" },
+      { action: "view_history", label: "See the workflow history of every question" },
+      { action: "manage_leave", label: "Approve or reject leave applications of responsible persons" },
+    ] },
+    { feature: "Phone calls", permissions: [
+      { action: "manage_callbacks", label: "See callers who asked to be called back, with their numbers, and record the calls" },
+    ] },
+    { feature: "Analytics and settings", permissions: [
+      { action: "view_analytics", label: "See assistant analytics, team performance and every question asked" },
+      { action: "view_token_usage", label: "See AI token usage" },
+      { action: "manage_settings", label: "Change the assistant's settings" },
+    ] },
+  ],
+  // workflow.read: see workflows, rules and the dashboard. workflow.create/update/delete: design them.
+  // workflow.approve: decide requests of a workflow that names no one else to decide.
+  workflow: [
+    { feature: "Requests", permissions: [
+      { action: "view_requests", label: "See every request made through the institution's own workflows (people always see their own and the ones waiting for them)" },
+      { action: "reassign", label: "Give a waiting step to someone else, for example when its person is away or has left" },
+    ] },
+  ],
+  // research.read: read everyone's posted papers. research.create: post one's own papers.
+  research: [
+    { feature: "Running the research module", permissions: [
+      { action: "manage_papers", label: "Hide (block) or delete anyone's research paper" },
+      { action: "manage_access", label: "Give people access, and block anyone from the module, from posting, or from reading" },
     ] },
   ],
   system: [
@@ -143,17 +267,25 @@ export const SYSTEM_ROLES: Record<string, { name: string; portalType: string; de
   ACCOUNTANT: {
     name: "Accountant", portalType: "STAFF", description: "Bills fees and records payments for tuition and the hostel.", canLogIn: true,
     permissions: ["hostel.read", "hostel.view_rooms", "hostel.manage_payments", "hostel.view_due_rent", "hostel.send_reminders",
-      "hostel.export_reports", "hostel.manage_fees", "finance.read", "finance.create", "finance.update", "finance.export", "notice.read"],
+      "hostel.export_reports", "hostel.manage_fees", "finance.read", "finance.create", "finance.update", "finance.export", "scholarship.read", "scholarship.manage_payments", "notice.read"],
   },
   TEACHER: {
     name: "Teacher", portalType: "TEACHER", description: "Teaching staff.", canLogIn: true,
     permissions: ["student.read", "classroom.read", "attendance.read", "attendance.create", "attendance.update", "examination.read",
-      "examination.create", "library.read", "lms.read", "notice.read", "inventory.request_items"],
+      "examination.create", "library.read", "lms.read", "notice.read", "inventory.request_items", "ai-analytics.read"],
   },
   STOREKEEPER: {
     name: "Storekeeper", portalType: "STAFF", description: "Runs the stores: receives, issues and transfers stock, records kitchen use and looks after assets.", canLogIn: true,
     permissions: ["inventory.read", "inventory.manage_stock", "inventory.transfer_stock", "inventory.manage_assets", "inventory.manage_kitchen",
       "inventory.request_items", "inventory.export", "notice.read"],
+  },
+  LIBRARIAN: {
+    name: "Librarian", portalType: "STAFF", description: "Runs the library: catalogue, desk, reservations, fines, stock checks and the digital library.", canLogIn: true,
+    permissions: ["library.read", "library.create", "library.update", "library.export", "library.approve", "library.manage_digital", "library.stock_check", "notice.read"],
+  },
+  RESEARCH_COORDINATOR: {
+    name: "Research Coordinator", portalType: "STAFF", description: "Runs the research module: reads and posts papers, hides or deletes papers, and decides who may post or read.", canLogIn: true,
+    permissions: ["research.read", "research.create", "research.manage_papers", "research.manage_access", "notice.read"],
   },
   STAFF: { name: "Staff", portalType: "STAFF", description: "General staff: notices, and asking the store for items.", permissions: ["notice.read", "inventory.request_items"], canLogIn: true },
   STUDENT: { name: "Student", portalType: "STUDENT", description: "Uses the student portal for their own records.", permissions: [], canLogIn: true },

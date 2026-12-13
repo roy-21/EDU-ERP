@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { dangerButton, inputClass, linkButton } from "./ui";
 
 export const FIELD_TYPES = [
@@ -29,6 +30,15 @@ const toId = (label, taken) => {
   for (let n = 2; taken.includes(id); n += 1) id = `${base}_${n}`;
   return id;
 };
+
+// A list typed with commas. The text stays as typed (a comma just written is not yet an option),
+// unless the list was changed from outside, for example when the field moved.
+const toList = (text) => text.split(",").map((item) => item.trim()).filter(Boolean);
+function ListInput({ value, onChange, ...rest }) {
+  const [typed, setTyped] = useState("");
+  const list = (value || []).join(", ");
+  return <input {...rest} value={toList(typed).join(", ") === list ? typed : list} onChange={(e) => { setTyped(e.target.value); onChange(toList(e.target.value)); }} />;
+}
 
 export const blankField = () => ({ id: "", type: "text", label: "", required: false, options: [], showIf: null, placeholder: "", helpText: "", min: null, max: null });
 
@@ -80,11 +90,11 @@ export default function FieldDesigner({ fields, onChange, lockedIds = [] }) {
                 Required
               </label>
               {WITH_OPTIONS.includes(field.type) && (
-                <input
+                <ListInput
                   aria-label={`Options of field ${index + 1}`}
-                  value={(field.options || []).join(", ")}
+                  value={field.options}
                   placeholder="Options, separated by commas"
-                  onChange={(e) => update(index, { options: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) })}
+                  onChange={(options) => update(index, { options })}
                   className={`${inputClass} sm:col-span-3`}
                 />
               )}
@@ -129,7 +139,7 @@ export default function FieldDesigner({ fields, onChange, lockedIds = [] }) {
                     )
                   )}
                   {field.showIf.operator === "in" && (
-                    <input aria-label={`Condition values of field ${index + 1}`} value={(field.showIf.value || []).join(", ")} placeholder="Values, separated by commas" onChange={(e) => update(index, { showIf: { ...field.showIf, value: e.target.value.split(",").map((item) => item.trim()).filter(Boolean) } })} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <ListInput aria-label={`Condition values of field ${index + 1}`} value={field.showIf.value} placeholder="Values, separated by commas" onChange={(value) => update(index, { showIf: { ...field.showIf, value } })} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
                   )}
                 </>
               )}

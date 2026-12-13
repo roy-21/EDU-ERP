@@ -1,5 +1,6 @@
 "use client";
 
+import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { hostelService } from "@/lib/erpServices";
@@ -27,6 +28,7 @@ const TILES = [
 ];
 
 function Dashboard() {
+  const w = useWords();
   const [filters, setFilters] = useState({ month: currentMonth(), buildingId: "", method: "", status: "" });
   const key = JSON.stringify(filters);
   const load = useCallback(() => hostelService.getRentDashboard(JSON.parse(key)), [key]);
@@ -72,7 +74,7 @@ function Dashboard() {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
         {TILES.map(([label, read, color]) => (
           <div key={label} className="rounded-lg border border-slate-100 bg-slate-50 p-3">
-            <p className="text-xs text-slate-500">{label}</p>
+            <p className="text-xs text-slate-500">{w(label)}</p>
             <p className={`mt-1 text-lg font-bold tabular-nums ${color || "text-slate-800"}`}>{data ? read(data) : "—"}</p>
           </div>
         ))}

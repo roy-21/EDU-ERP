@@ -91,6 +91,11 @@ const removeInstitutions = async (ids) => {
   }
   await postgresService.query("DELETE FROM erp_audit_log WHERE institution_id = ANY($1)", [ids]);
   await postgresService.query("DELETE FROM erp_tenants WHERE id = ANY($1)", [ids]);
+  // Identities outlive institutions, so a test institution's students are removed from the registry here.
+  await postgresService.query(
+    "DELETE FROM student_identities i WHERE i.created_institution_id = ANY($1) AND NOT EXISTS (SELECT 1 FROM acad_students st WHERE st.identity_id = i.id)",
+    [ids]
+  );
 };
 
 const live = (fn) => async (t) => {

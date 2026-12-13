@@ -1,7 +1,5 @@
+import BallotDesk from "@/components/erp/BallotDesk";
 
-import VotingList from "../_components/VotingList";
-import { votingPages } from "../_components/votingData";
-
-export default function ReferendumPage() {
-  return <VotingList config={votingPages.referendum} />;
+export default function Page() {
+  return <BallotDesk kind="REFERENDUM" title="Referendums" subtitle="One question, with the share and the turnout it needs to pass." />;
 }

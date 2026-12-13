@@ -15,7 +15,7 @@ function printPayslip(slip, month) {
   if (!win) return;
   const rows = [["Month", month], ["Employee", `${slip.fullName} (${slip.employeeNo})`], ["Designation", slip.designation || "—"], ["Bank account", slip.bankAccount || "—"],
     ["Basic", money(slip.basic)], ["Allowances", money(slip.allowances)], ["Deductions", `− ${money(slip.deductions)}`],
-    ["Unpaid leave", `${slip.unpaidLeaveDays} days · − ${money(slip.leaveDeduction)}`], ["Net pay", money(slip.netPay)]];
+    ["Unpaid leave", `${slip.unpaidLeaveDays} days · − ${money(slip.leaveDeduction)}`], ...(slip.absentDays ? [["Absent", `${slip.absentDays} days · − ${money(slip.absenceDeduction)}`]] : []), ["Net pay", money(slip.netPay)]];
   win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Payslip ${escape(month)}</title>
     <style>body{font-family:Arial,sans-serif;padding:32px;color:#0f172a}td{padding:8px 4px;border-bottom:1px solid #e2e8f0}td:first-child{color:#64748b;width:40%}tr:last-child td{font-weight:bold}</style></head>
     <body><h1 style="font-size:20px">Payslip</h1><table>${rows.map(([k, v]) => `<tr><td>${escape(k)}</td><td>${escape(v)}</td></tr>`).join("")}</table>
@@ -56,7 +56,7 @@ function RunView({ runId, can, onClose, onChanged }) {
             {run.employees} payslips · gross {money(run.gross)} · deductions {money(run.deductions)} · net {money(run.netPay)}
             {run.approvedAt && ` · approved by ${run.approvedBy} ${formatDateTime(run.approvedAt)}`}
           </p>
-          <DataTable columns={["Employee", "Basic", "Allowances", "Deductions", "Unpaid leave", "Net pay", ""]} hasRows={run.payslips.length > 0} emptyMessage="No payslips: nobody active has a salary with a basic above zero." minWidth="min-w-[720px]">
+          <DataTable columns={["Employee", "Basic", "Allowances", "Deductions", "Unpaid leave", "Absent", "Net pay", ""]} hasRows={run.payslips.length > 0} emptyMessage="No payslips: nobody active has a salary with a basic above zero." minWidth="min-w-[720px]">
             {run.payslips.map((slip) => (
               <tr key={slip.id} className="border-b border-slate-100">
                 <td className="px-4 py-2 font-medium text-slate-800">{slip.fullName}<span className="block text-xs text-slate-500">{slip.employeeNo} · {slip.designation}</span></td>
@@ -64,6 +64,7 @@ function RunView({ runId, can, onClose, onChanged }) {
                 <td className="px-4 py-2">{money(slip.allowances)}</td>
                 <td className="px-4 py-2">{money(slip.deductions)}</td>
                 <td className="px-4 py-2">{slip.unpaidLeaveDays ? `${slip.unpaidLeaveDays}d · ${money(slip.leaveDeduction)}` : "—"}</td>
+                <td className="px-4 py-2">{slip.absentDays ? `${slip.absentDays}d · ${money(slip.absenceDeduction)}` : "—"}</td>
                 <td className="px-4 py-2 font-semibold">{money(slip.netPay)}</td>
                 <td className="px-4 py-2"><button onClick={() => printPayslip(slip, run.month)} className={linkButton}>Payslip</button></td>
               </tr>

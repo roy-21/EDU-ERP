@@ -1,7 +1,5 @@
+import { ChannelPage } from "@/components/erp/NotifyParts";
 
-import NotificationList from "../_components/NotificationList";
-import { notificationPages } from "../_components/notificationData";
-
-export default function PushNotificationPage() {
-  return <NotificationList config={notificationPages.push} />;
+export default function Page() {
+  return <ChannelPage channel="PUSH" />;
 }

@@ -86,28 +86,5 @@ test("Dynamic Form Creation & Persistence works for Authenticated Institution Ad
   assert.strictEqual(formBody.data.slug, "semester-feedback-form");
 });
 
-test("Voice Assistant Service Token can create an Objection ticket directly in Core ERP", async () => {
-  const res = await fetch(`${baseUrl}/objections`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Service-Token": "voice_service_internal_secret_key_8802",
-      "X-Institution-Id": "inst-001"
-    },
-    body: JSON.stringify({
-      source: "AI_VOICE_CALL",
-      category: "GRADE_DISPUTE",
-      severity: "HIGH",
-      title: "Voice Call: Midterm marks dispute",
-      description: "Caller student claims exam marks were incorrectly entered.",
-      callSessionId: "call_session_9921"
-    })
-  });
-
-  assert.strictEqual(res.status, 201);
-  const body = await res.json();
-  assert.strictEqual(body.success, true);
-  assert.strictEqual(body.data.source, "AI_VOICE_CALL");
-  assert.strictEqual(body.data.status, "OPEN");
-});
+// The voice assistant opening a grievance case is tested in grievances.test.js, on a throwaway institution.
 

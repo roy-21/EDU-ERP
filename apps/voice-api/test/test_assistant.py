@@ -121,7 +121,9 @@ def test_grounded_answer_cites_the_given_passages(with_key):
                       json={"question": "When does the gate close?", "language": "en", "institution": "Test College", "passages": PASSAGES})
     assert res.status_code == 200, res.text
     data = res.json()["data"]
+    usage = data.pop("usage")
     assert data == {"answerable": True, "answer": "The gate closes at 10 pm.", "used_source_ids": ["c1"], "model": "claude-opus-5-5"}
+    assert set(usage) == {"input_tokens", "output_tokens", "model"}
     call = messages.calls[0]
     assert call["model"] == "claude-opus-5-5" and call["fallbacks"] == "default"
     assert "only the passages" in call["system"] and "Test College" in call["system"]
@@ -195,8 +197,11 @@ def with_ollama(monkeypatch):
         if state["down"]:
             raise requests.ConnectionError("down")
         if url.endswith("/api/embed"):
-            return FakeResponse(200, {"embeddings": [[0.1, 0.2, 0.3] for _ in json["input"]]})
-        return FakeResponse(200, {"message": {"content": state["reply"]}})
+            return FakeResponse(200, {"embeddings": [[0.1, 0.2, 0.3] for _ in json["input"]], "prompt_eval_count": 9})
+        reply = state["reply"]
+        if isinstance(reply, list):  # one reply per call, in order
+            reply = reply.pop(0)
+        return FakeResponse(200, {"message": {"content": reply}, "prompt_eval_count": 812, "eval_count": 23})
 
     monkeypatch.setattr(llm.requests, "get", fake_get)
     monkeypatch.setattr(llm.requests, "post", fake_post)
@@ -212,11 +217,46 @@ def test_ollama_answers_from_the_passages(with_ollama):
     assert status["llm"] is True and status["provider"] == "ollama" and status["model"] == "qwen2.5:7b"
     assert status["embeddings"] is True and status["embedding_model"] == "bge-m3"
     data = client.post("/api/v1/voice/assistant/answer", headers=AUTH, json={"question": "When does the gate close?", "passages": PASSAGES}).json()["data"]
+    usage = data.pop("usage")
     assert data == {"answerable": True, "answer": "The gate closes at 10 pm.", "used_source_ids": ["c1"], "model": "qwen2.5:7b"}
+    assert usage == {"input_tokens": 812, "output_tokens": 23, "model": "qwen2.5:7b"}, "Ollama's token counts go back for accounting"
     url, body = sent[-1]
     assert url.endswith("/api/chat") and body["model"] == "qwen2.5:7b" and body["options"]["temperature"] == 0
     assert body["format"]["properties"]["answerable"]["type"] == "boolean", "the reply is held to the JSON schema"
     assert "tools" not in body
+
+
+def test_ollama_respells_a_question_for_a_second_search(with_ollama):
+    state, sent = with_ollama
+    state["reply"] = json.dumps({"english": "When is breakfast served?", "bangla": "সকালের নাস্তা কখন দেওয়া হয়?"})
+    data = client.post("/api/v1/voice/assistant/rewrite", headers=AUTH, json={"question": "when are there get brackfirst ?"}).json()["data"]
+    assert data["queries"] == ["When is breakfast served?", "সকালের নাস্তা কখন দেওয়া হয়?"]
+    assert data["usage"]["input_tokens"] == 812
+    assert "brackfirst" in sent[-1][1]["messages"][1]["content"]
+    # A reply that does not fit gives no extra search, not an error.
+    state["reply"] = "breakfast"
+    assert client.post("/api/v1/voice/assistant/rewrite", headers=AUTH, json={"question": "q?"}).json()["data"]["queries"] == []
+    assert client.post("/api/v1/voice/assistant/rewrite", json={"question": "q?"}).status_code == 401
+
+
+def test_passages_are_fitted_into_what_the_model_can_read(with_ollama, monkeypatch):
+    state, sent = with_ollama
+    monkeypatch.setenv("OLLAMA_NUM_CTX", "4096")
+    bangla = "সকালের নাস্তা সকাল ৭টা থেকে ৯টা পর্যন্ত দেওয়া হয়। " * 20  # about 1,000 tokens each
+    passages = [{"id": f"c{i}", "title": f"Doc {i} (dated 2026-11-0{i})", "text": bangla} for i in range(1, 7)]
+    state["reply"] = json.dumps({"answerable": True, "answer": "সকালের নাস্তা সকাল ৭টা থেকে ৯টা পর্যন্ত দেওয়া হয়।", "used_source_ids": ["c1"]})
+    data = client.post("/api/v1/voice/assistant/answer", headers=AUTH, json={"question": "নাস্তা কখন?", "language": "bn", "passages": passages}).json()["data"]
+    assert data["answerable"] is True
+    prompt = sent[-1][1]["messages"]
+    kept = prompt[1]["content"].count("<passage ")
+    assert 1 <= kept < 6, "the best passages that fit are sent, the rest left out"
+    assert 'id="c1"' in prompt[1]["content"], "the best passage is always kept"
+    assert llm.estimate_tokens(prompt[0]["content"] + prompt[1]["content"]) + llm.ANSWER_TOKENS <= 4096
+    assert "latest date" in prompt[0]["content"], "the model is told to prefer the newest passage"
+    # One passage longer than everything the model can read is cut, not dropped.
+    huge = [{"id": "c1", "title": "Big", "text": bangla * 10}]
+    assert len(llm.fit_passages(huge, "rules", "q", 4096)) == 1
+    assert llm.estimate_tokens(llm.fit_passages(huge, "rules", "q", 4096)[0]["text"]) < 4096
 
 
 def test_ollama_bad_json_or_ungrounded_reply_is_no_answer(with_ollama):
@@ -243,6 +283,7 @@ def test_ollama_down_or_model_missing_is_503(with_ollama):
 def test_ollama_embeddings(with_ollama):
     data = client.post("/api/v1/voice/assistant/embed", headers=AUTH, json={"texts": ["a", "b"], "input_type": "document"}).json()["data"]
     assert data["model"] == "bge-m3" and len(data["vectors"]) == 2
+    assert data["usage"]["input_tokens"] == 9, "embedding tokens are counted too"
 
 
 @pytest.mark.parametrize("answer, source, expected", [
@@ -258,3 +299,42 @@ def test_ollama_embeddings(with_ollama):
 ])
 def test_answers_must_be_backed_by_the_cited_passages(answer, source, expected):
     assert llm.is_supported(answer, source, [{"id": "c", "title": "হোস্টেলের নিয়ম"}]) is expected
+
+
+def test_bangla_answers_are_written_in_bangla(with_ollama):
+    state, sent = with_ollama
+    # The model slipped into English and Chinese; it is asked once to rewrite in Bangla.
+    state["reply"] = [
+        json.dumps({"answerable": True, "answer": "গেট 10 pm এvery night关闭。", "used_source_ids": ["c1"]}),
+        json.dumps({"draft": "গেট প্রতি রাত 10 pm-এ বন্ধ হয়।"}),
+    ]
+    body = {"question": "গেট কখন বন্ধ হয়?", "language": "bn", "passages": PASSAGES, "reworded": ["When does the gate close?"]}
+    data = client.post("/api/v1/voice/assistant/answer", headers=AUTH, json=body).json()["data"]
+    assert data["answerable"] is True and data["answer"] == "গেট প্রতি রাত ১০টা-এ বন্ধ হয়।"
+    question = sent[-2][1]["messages"][1]["content"]
+    assert "(Reworded: When does the gate close?)" in question, "the question is also given in the passages' language"
+    assert "Write the whole answer in Bangla script" in sent[-2][1]["messages"][0]["content"]
+    # A rewrite that changes a number is not used; the answer is only tidied.
+    state["reply"] = [
+        json.dumps({"answerable": True, "answer": "গেট 10 pm every night", "used_source_ids": ["c1"]}),
+        json.dumps({"draft": "গেট রাত ১১টায় বন্ধ হয়।"}),
+    ]
+    data = client.post("/api/v1/voice/assistant/answer", headers=AUTH, json=body).json()["data"]
+    assert data["answer"] == "গেট রাত ১০টা every night"
+    # English answers are left as they are.
+    state["reply"] = json.dumps({"answerable": True, "answer": "The gate closes at 10 pm.", "used_source_ids": ["c1"]})
+    data = client.post("/api/v1/voice/assistant/answer", headers=AUTH, json={"question": "When?", "passages": PASSAGES}).json()["data"]
+    assert data["answer"] == "The gate closes at 10 pm."
+
+
+@pytest.mark.parametrize("text, tidy, problem", [
+    ("গেট ১০:৩০ পম এvery night关闭。", "গেট রাত ১০:৩০টা এvery night", True),
+    ("টিউশন ফি 4,500 টাকা প্রতিমাসে।", "টিউশন ফি ৪,৫০০ টাকা প্রতিমাসে।", False),
+    ("গেট ১০:৩০পৰা বন্ধ হয়।", "গেট ১০:৩০পরা বন্ধ হয়।", True),
+    ("অফিস খোলা 9 am থেকে 4 pm ।", "অফিস খোলা সকাল ৯টা থেকে বিকাল ৪টা।", False),
+    ("রাতের খাবার রাত 8 pm থেকে", "রাতের খাবার রাত ৮টা থেকে", False),
+    ("ওয়ার্ডেন জনাব Rafiqul Islam, ফি bKash-এ দিন", "ওয়ার্ডেন জনাব Rafiqul Islam, ফি bKash-এ দিন", False),
+])
+def test_bangla_tidy(text, tidy, problem):
+    assert llm.tidy_bangla(text) == tidy
+    assert llm.bangla_problems(text) is problem

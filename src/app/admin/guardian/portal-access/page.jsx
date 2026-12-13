@@ -1,219 +1,110 @@
 "use client";
-import { useState, useEffect } from "react";
-import { guardianService } from "@/lib/erpServices";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { ACCOUNT_STATUS, guardiansApi } from "@/lib/guardiansApi";
+import { useMe } from "@/lib/useMe";
+import { DataTable, ErrorBanner, StatGrid, SystemShell, filterClass, formatDateTime, friendlyError } from "@/components/erp/ui";
+import Pill from "../_components/Pill";
+
+// Guardians' sign-in to the portal: who has an account, who never signed in, sending new sign-in
+// details, turning an account off or on, and making accounts for guardians who have none.
+
+const CRUMBS = [{ href: "/admin/guardian/profiles", label: "Guardian Management" }];
 
 export default function PortalAccessPage() {
-  const [guardians, setGuardians] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [dispatching, setDispatching] = useState(null);
-  const [feedback, setFeedback] = useState(null);
+  const { can } = useMe();
+  const [filters, setFilters] = useState({ account: "", search: "" });
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState("");
 
-  // State for portal feature access controls
-  const [permissions, setPermissions] = useState({
-    viewResults: true,
-    payFeesOnline: true,
-    communicateTeachers: true,
-    downloadDocuments: true,
-  });
-
+  const load = useCallback(() => guardiansApi.list(filters).then((result) => { setData(result); setError(""); }).catch((err) => setError(friendlyError(err))), [filters]);
   useEffect(() => {
-    fetchGuardians();
-  }, []);
+    load();
+  }, [load]);
 
-  const fetchGuardians = async () => {
+  const act = async (key, work, done) => {
+    setBusy(key);
+    setError("");
+    setNotice("");
     try {
-      setLoading(true);
-      const data = await guardianService.getAll();
-      setGuardians(data || []);
+      const result = await work();
+      setNotice(typeof done === "function" ? done(result) : done);
+      load();
     } catch (err) {
-      console.error("Failed to load guardians:", err);
+      setError(friendlyError(err));
     } finally {
-      setLoading(false);
+      setBusy("");
     }
   };
 
-  const handleToggle = (key) => {
-    setPermissions(prev => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const handleDispatchCredentials = async (guardian) => {
-    try {
-      setDispatching(guardian.id);
-      const res = await guardianService.provisionCredentials({
-        fullName: guardian.fullName,
-        phone: guardian.phone,
-        wardStudentId: guardian.wardStudentId || "stu-101",
-        relationship: guardian.relationship
-      });
-      
-      setFeedback({
-        type: "success",
-        msg: `Credentials dispatched via SMS and Email to ${guardian.phone || guardian.email}! Username: ${res?.data?.credentials?.username || guardian.portalUsername}`
-      });
-      
-      await fetchGuardians();
-    } catch (err) {
-      setFeedback({
-        type: "error",
-        msg: "Failed to dispatch credentials. Please check Core ERP backend connection."
-      });
-    } finally {
-      setDispatching(null);
-      setTimeout(() => setFeedback(null), 6000);
-    }
-  };
+  const c = data?.counts || {};
+  const stats = [
+    { label: "Accounts turned on", value: c.active ?? 0 },
+    { label: "Never signed in", value: c.neverSignedIn ?? 0, color: c.neverSignedIn ? "text-amber-700" : undefined },
+    { label: "Turned off", value: (c.accounts ?? 0) - (c.active ?? 0) },
+    { label: "Guardians without an account", value: c.withoutAccount ?? 0, color: c.withoutAccount ? "text-amber-700" : undefined },
+  ];
+  const rows = data?.guardians || [];
+  const canUpdate = can("guardian.update");
+  const canCreate = can("guardian.create");
 
   return (
-    <div className="p-6 h-[calc(100vh-4rem)] overflow-y-auto bg-slate-50">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800">Guardian Portal Access & Security</h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Enterprise RBAC: Secure credential provisioning with automated SMS & Email dispatch
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            Zero Plain-Text Policy Enforced
-          </span>
-        </div>
+    <SystemShell title="Guardian Portal Access" crumbs={CRUMBS} subtitle="Sign-in to the guardian portal: results, attendance alerts, fees, teacher messages, complaints and meetings.">
+      <ErrorBanner message={error} />
+      {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <StatGrid stats={stats} isLoading={!data && !error} />
+      <p className="rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
+        Sign-in details go to the guardian&apos;s email with a temporary password; they must choose their own at first sign-in. Passwords are never shown here.
+        A guardian sees only the children linked in <Link href="/admin/guardian/mapping" className="font-medium text-blue-600">Student-Guardian Mapping</Link>.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <select aria-label="Show" value={filters.account} onChange={(e) => setFilters((f) => ({ ...f, account: e.target.value }))} className={filterClass}>
+          <option value="">Everyone</option>
+          <option value="never">Never signed in</option>
+          <option value="inactive">Turned off</option>
+          <option value="no">Without an account</option>
+        </select>
+        <input aria-label="Search" placeholder="Search name, email or child" value={filters.search} onChange={(e) => setFilters((f) => ({ ...f, search: e.target.value }))} className={`${filterClass} min-w-72`} />
       </div>
-
-      {feedback && (
-        <div className={`mb-6 p-4 rounded-lg text-sm border font-medium ${
-          feedback.type === "success" 
-            ? "bg-emerald-50 text-emerald-800 border-emerald-200" 
-            : "bg-rose-50 text-rose-800 border-rose-200"
-        }`}>
-          {feedback.msg}
-        </div>
-      )}
-      
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: Access Control Toggles */}
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm h-fit">
-          <h3 className="text-sm font-bold text-slate-700 mb-2">Guardian Portal Features Control</h3>
-          <p className="text-xs text-slate-500 mb-6 bg-slate-50 p-3 rounded-lg border border-slate-200">
-            Tenant Level Feature Gateways. When disabled, guardians are instantly blocked from accessing that module.
-          </p>
-          
-          <div className="space-y-4">
-            {[
-              { key: "viewResults", label: "View Academic Results & Transcripts", icon: "📊", desc: "Grade reports, GPA metrics, exam marks" },
-              { key: "payFeesOnline", label: "Online Fee Payment Gateway", icon: "💳", desc: "bKash, Nagad, Cards & auto-invoicing" },
-              { key: "communicateTeachers", label: "Direct Teacher Communication", icon: "💬", desc: "Messaging, appointment requests" },
-              { key: "downloadDocuments", label: "Download Institutional Documents", icon: "📥", desc: "Admit cards, notices, syllabus, receipts" },
-            ].map(item => (
-              <div key={item.key} className="flex items-start gap-4 p-3.5 border border-slate-100 rounded-lg hover:bg-slate-50 transition-colors">
-                <span className="text-2xl mt-0.5">{item.icon}</span>
-                <div className="flex-1">
-                  <p className="text-sm font-semibold text-slate-800">{item.label}</p>
-                  <p className="text-xs text-slate-500">{item.desc}</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggle(item.key)}
-                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 mt-1 ${permissions[item.key] ? "bg-blue-600" : "bg-slate-300"}`}
-                >
-                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${permissions[item.key] ? "translate-x-6" : "translate-x-1"}`} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Right: Provisioned Credentials & Dispatch */}
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h3 className="text-sm font-bold text-slate-800">Provisioned Guardian Accounts</h3>
-              <p className="text-xs text-slate-500">Auto-generated usernames & encrypted credentials</p>
-            </div>
-            <button 
-              onClick={fetchGuardians}
-              className="text-xs text-blue-600 hover:text-blue-800 font-medium px-2.5 py-1 rounded bg-blue-50 border border-blue-100"
-            >
-              Refresh
-            </button>
-          </div>
-
-          <div className="text-xs text-slate-600 mb-4 bg-blue-50/70 border border-blue-200 p-3.5 rounded-lg flex items-start gap-2.5">
-            <span className="text-base text-blue-600">🛡️</span>
-            <div>
-              <p className="font-semibold text-blue-900">Security Architecture Compliance:</p>
-              <p className="text-[11px] text-blue-800 mt-0.5">
-                Passwords are never stored or displayed in plain text. Hashed with bcrypt (12 rounds) and dispatched directly via encrypted SMS/Email. First login enforces mandatory password change.
-              </p>
-            </div>
-          </div>
-          
-          {loading ? (
-            <div className="py-8 text-center text-slate-400 text-sm">
-              <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
-              Loading guardian credentials...
-            </div>
-          ) : guardians.length === 0 ? (
-            <div className="py-8 text-center text-slate-400 text-sm border border-dashed rounded-lg">
-              No registered guardians found.
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {guardians.map((g) => (
-                <div key={g.id || g.portalUsername} className="p-4 border border-slate-200 rounded-lg bg-slate-50/60 hover:bg-white transition-colors">
-                  <div className="flex items-center justify-between mb-2">
-                    <p className="text-xs font-bold text-slate-800 uppercase tracking-wide">
-                      {g.fullName} <span className="text-slate-400 font-normal">({g.relationship || "Guardian"})</span>
-                    </p>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full">
-                      {g.status || "ACTIVE"}
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3 bg-white p-3 rounded border border-slate-200 mb-3">
-                    <div>
-                      <p className="text-[10px] uppercase font-bold text-slate-400">Portal Username</p>
-                      <p className="text-xs font-mono font-bold text-blue-700 break-all">{g.portalUsername || `grd.${g.fullName?.toLowerCase().replace(/\s+/g, "")}`}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase font-bold text-slate-400">Password Status</p>
-                      <p className="text-xs font-mono text-slate-700 flex items-center gap-1">
-                        <span>🔒</span> Encrypted (Argon2id)
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase font-bold text-slate-400">Contact Phone</p>
-                      <p className="text-xs text-slate-700">{g.phone || "+88018XXXXXXXX"}</p>
-                    </div>
-                    <div>
-                      <p className="text-[10px] uppercase font-bold text-slate-400">First Login Policy</p>
-                      <p className="text-[11px] font-semibold text-amber-700">Must Change Password</p>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => handleDispatchCredentials(g)}
-                    disabled={dispatching === g.id}
-                    className="w-full py-2 px-3 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                  >
-                    {dispatching === g.id ? (
-                      <>
-                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                        Dispatching via Gateway...
-                      </>
-                    ) : (
-                      <>
-                        <span>📲</span>
-                        Dispatch Credentials (SMS & Email)
-                      </>
+      <div className="rounded-xl border border-slate-200 bg-white p-1">
+        <DataTable columns={["Guardian", "Children", "Account", "Last sign-in", ""]} isLoading={!data && !error} hasRows={rows.length > 0} emptyMessage="No guardians match.">
+          {rows.map((g) => (
+            <tr key={g.key} className="border-b border-slate-100 align-top">
+              <td className="px-4 py-3">
+                <span className="font-medium text-slate-800">{g.fullName}</span>
+                <span className="block text-xs text-slate-500">{g.email || "No email"}{g.username ? ` · ${g.username}` : ""}</span>
+              </td>
+              <td className="px-4 py-3 text-slate-600">{g.children.map((child) => child.name).join(", ") || "—"}</td>
+              <td className="px-4 py-3"><Pill map={ACCOUNT_STATUS} value={g.status} /></td>
+              <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                {g.hasAccount ? (g.lastLoginAt ? formatDateTime(g.lastLoginAt) : <span className="text-amber-700">Never{g.credentialsSentAt ? ` (details sent ${formatDateTime(g.credentialsSentAt)})` : ""}</span>) : "—"}
+              </td>
+              <td className="whitespace-nowrap px-4 py-3 text-right text-sm">
+                {g.hasAccount && canUpdate && (
+                  <span className="flex justify-end gap-3">
+                    {g.status === "ACTIVE" && g.email && (
+                      <button disabled={Boolean(busy)} onClick={() => act(g.key, () => guardiansApi.sendSignIn(g.id), `New sign-in details sent to ${g.email}.`)} className="font-medium text-blue-600 hover:text-blue-800 disabled:opacity-50">
+                        {busy === g.key ? "Sending…" : "Send sign-in details"}
+                      </button>
                     )}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                    <button disabled={Boolean(busy)} onClick={() => act(g.key, () => guardiansApi.update(g.id, { status: g.status === "ACTIVE" ? "INACTIVE" : "ACTIVE" }), `${g.fullName}: account turned ${g.status === "ACTIVE" ? "off" : "on"}.`)}
+                      className={`font-medium disabled:opacity-50 ${g.status === "ACTIVE" ? "text-red-600 hover:text-red-800" : "text-green-700 hover:text-green-900"}`}>
+                      {g.status === "ACTIVE" ? "Turn off" : "Turn on"}
+                    </button>
+                  </span>
+                )}
+                {!g.hasAccount && canCreate && (g.email ? (
+                  <button disabled={Boolean(busy)} onClick={() => act(g.key, () => guardiansApi.createAccount(g.children[0].studentId), (r) => `Account ${r.username} made for ${g.fullName}; sign-in details sent.`)}
+                    className="font-medium text-blue-600 hover:text-blue-800 disabled:opacity-50">{busy === g.key ? "Creating…" : "Create account"}</button>
+                ) : <span className="text-xs text-slate-500">Needs an email on the student&apos;s record</span>)}
+              </td>
+            </tr>
+          ))}
+        </DataTable>
       </div>
-    </div>
+    </SystemShell>
   );
 }

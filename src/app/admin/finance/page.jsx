@@ -13,6 +13,7 @@ const PAGES = [
   { href: "/admin/finance/fee-structure", title: "Fee Structure", text: "What each program pays." },
   { href: "/admin/finance/invoices", title: "Invoices", text: "Generate, view, waive and cancel." },
   { href: "/admin/finance/payments", title: "Collect Payment", text: "Take payment at the desk." },
+  { href: "/admin/finance/online-payments", title: "Online Payments", text: "Fees paid with bKash from the portal." },
   { href: "/admin/finance/transactions", title: "Transactions", text: "Receipts, reversals and export." },
   { href: "/admin/hostel/fees", title: "Hostel Billing", text: "Hostel rent has its own billing." },
 ];

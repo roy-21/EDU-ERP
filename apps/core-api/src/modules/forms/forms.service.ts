@@ -10,7 +10,7 @@ const fail = (status: number, message: string): never => {
 export const FIELD_TYPES = ["text", "textarea", "email", "phone", "number", "date", "select", "radio", "checkbox", "multiselect"];
 const WITH_OPTIONS = ["select", "radio", "multiselect"];
 const OPERATORS = ["equals", "notEquals", "in", "notEmpty", "empty"];
-const PURPOSES = ["GENERAL", "USER_PROFILE", "FEATURE"];
+const PURPOSES = ["GENERAL", "USER_PROFILE", "FEATURE", "STUDENT_ADMISSION"];
 const MAX_FIELDS = 100;
 const FIELD_ID = /^[a-z][a-z0-9_]{0,49}$/;
 

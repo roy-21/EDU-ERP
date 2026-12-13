@@ -1,7 +1,5 @@
+import BallotDesk from "@/components/erp/BallotDesk";
 
-import VotingList from "../_components/VotingList";
-import { votingPages } from "../_components/votingData";
-
-export default function SurveyPage() {
-  return <VotingList config={votingPages.survey} />;
+export default function Page() {
+  return <BallotDesk kind="SURVEY" title="Surveys" subtitle="Questions to students, teachers, staff or guardians." />;
 }

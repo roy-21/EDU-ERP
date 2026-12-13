@@ -1,3 +1,4 @@
+import { registerJob, runTracked } from "../monitoring/recorder";
 import { postgresService } from "../../database/postgres";
 import { generateInvoices } from "./hostel-billing.service";
 import { applyLateFees, billFees } from "./hostel-fees.service";
@@ -97,6 +98,15 @@ const JOBS = [
   },
 ];
 
+const JOB_LABELS: Record<string, string> = {
+  "invoice-generation": "Hostel: invoices and late fees",
+  "upcoming-reminders": "Hostel: reminders before a due date",
+  "overdue-reminders": "Hostel: overdue reminders",
+  "subscription-billing": "Subscription invoices",
+  "payment-reconciliation": "Hostel: online payment checks",
+  "notification-delivery": "Hostel: sending emails and messages",
+};
+
 // The advisory lock stops two server instances running the same job together.
 const runJob = async (job: (typeof JOBS)[number]): Promise<Record<string, any>> => {
   const startedAt = new Date();
@@ -185,9 +195,14 @@ export const startHostelScheduler = (): void => {
 
   JOBS.forEach((job) => {
     const tick = () => {
-      runJob(job).catch((err) => console.error(`[Hostel Scheduler] ${job.name} failed:`, err.message));
+      // A job that had problems at some institutions finishes, but counts as failed.
+      runTracked(`hostel-${job.name}`, async () => {
+        const details = await runJob(job);
+        if (details.errors?.length) throw new Error(details.errors.slice(0, 3).join("; "));
+      }).catch((err) => console.error(`[Hostel Scheduler] ${job.name} failed:`, err.message));
     };
     const interval = job.fast ? Math.min(FAST_JOB_INTERVAL_MINUTES, minutes) : minutes;
+    registerJob(`hostel-${job.name}`, JOB_LABELS[job.name] || `Hostel: ${job.name}`, interval * 60);
     setTimeout(tick, FIRST_RUN_DELAY_MS).unref();
     setInterval(tick, interval * 60_000).unref();
   });

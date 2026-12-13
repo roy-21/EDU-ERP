@@ -1,217 +1,133 @@
-
 "use client";
-import { useState } from "react";
 
-const initialPayments = [
-  {
-    id: "PAY-001",
-    student: "Fatima Begum",
-    studentId: "STU-002",
-    program: "Need Based Financial Support",
-    amount: 15000,
-    method: "Bank Transfer",
-    date: "2026-10-20",
-    status: "Paid",
-    transaction: "TRX-88201",
-  },
-  {
-    id: "PAY-002",
-    student: "Rahim Uddin",
-    studentId: "STU-001",
-    program: "Merit Excellence Scholarship",
-    amount: 25000,
-    method: "Mobile Banking",
-    date: "2026-10-22",
-    status: "Pending",
-    transaction: "—",
-  },
-  {
-    id: "PAY-003",
-    student: "Imran Ahmed",
-    studentId: "STU-003",
-    program: "Government Education Grant",
-    amount: 20000,
-    method: "Bank Transfer",
-    date: "2026-10-24",
-    status: "Processing",
-    transaction: "TRX-88203",
-  },
-  {
-    id: "PAY-004",
-    student: "Karim Hossain",
-    studentId: "STU-005",
-    program: "NGO Education Support",
-    amount: 30000,
-    method: "Mobile Banking",
-    date: "2026-10-25",
-    status: "Paid",
-    transaction: "TRX-88204",
-  },
-];
+import { useCallback, useState } from "react";
+import { scholarshipApi } from "@/lib/scholarshipApi";
+import { saveCsv } from "@/lib/paper";
+import { useMe } from "@/lib/useMe";
+import { todayLocal } from "@/components/erp/ExamParts";
+import { METHOD_LABEL, ScholarshipBadge, awardLabel, methodOptions, scholarshipCrumbs } from "@/components/erp/ScholarshipParts";
+import { DataTable, ErrorBanner, FormModal, NoAccess, SelectField, SystemShell, TextField, dangerButton, filterClass, friendlyError, linkButton, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+
+function PayForm({ payments, onClose, onDone }) {
+  const [form, setForm] = useState({ method: "BANK", reference: "", paidOn: todayLocal() });
+  const set = (key) => (value) => setForm((previous) => ({ ...previous, [key]: value }));
+  const total = payments.reduce((sum, item) => sum + item.amount, 0);
+  const submit = async () => onDone(await scholarshipApi.pay({ ...form, ids: payments.map((item) => item.id) }));
+  return (
+    <FormModal title={`Mark ${payments.length} payment(s) paid, ${money(total)}`} submitLabel="Mark paid" onSubmit={submit} onClose={onClose}>
+      <SelectField id="pay-method" label="How" value={form.method} onChange={set("method")} options={methodOptions} />
+      <TextField id="pay-ref" label={form.method === "CASH" ? "Voucher no." : "Transaction or cheque no. *"} value={form.reference} maxLength={100} onChange={set("reference")} />
+      <TextField id="pay-on" label="Paid on" type="date" max={todayLocal()} value={form.paidOn} onChange={set("paidOn")} />
+      <p className="text-sm text-slate-600 sm:col-span-2">This records money you have already sent: nothing is transferred from here. Each student is told.</p>
+    </FormModal>
+  );
+}
+
+function Payments({ canPay, onChanged }) {
+  const [filters, setFilters] = useState({ status: "DUE", search: "" });
+  const load = useCallback(() => scholarshipApi.payments(filters), [filters]);
+  const { data, error, isLoading, reload } = useData(load);
+  const [chosen, setChosen] = useState([]);
+  const [paying, setPaying] = useState(false);
+  const [problem, setProblem] = useState("");
+  const rows = data || [];
+  const due = rows.filter((item) => item.status === "DUE");
+  const picked = due.filter((item) => chosen.includes(item.id));
+  const undo = async (item) => {
+    const reason = window.prompt(`Why is the payment of ${money(item.amount)} to ${item.studentName} taken back?`);
+    if (!reason) return;
+    setProblem("");
+    try {
+      await scholarshipApi.undo(item.id, reason);
+      onChanged("The payment is due again.");
+      reload();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <ErrorBanner message={error || problem} />
+      <div className="flex flex-wrap gap-3">
+        <select aria-label="Payments" value={filters.status} onChange={(e) => { setFilters({ ...filters, status: e.target.value }); setChosen([]); }} className={filterClass}><option value="DUE">To pay</option><option value="PAID">Paid</option><option value="CANCELLED">Cancelled</option><option value="">All</option></select>
+        <input aria-label="Find" placeholder="Student or scholarship" value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} className={filterClass} />
+        {canPay && due.length > 0 && <button onClick={() => setChosen(due.filter((item) => item.dueOn <= todayLocal()).map((item) => item.id))} className={secondaryButton}>Choose all due by today</button>}
+        {canPay && <button disabled={!picked.length} onClick={() => setPaying(true)} className={`${primaryButton} disabled:opacity-50`}>Mark {picked.length} paid</button>}
+        <button disabled={!rows.length} onClick={() => saveCsv("scholarship-payments.csv", ["Student no.", "Name", "Scholarship", "Amount", "Due on", "State", "Paid on", "Method", "Reference"], rows.map((item) => [item.studentNo, item.studentName, item.programName, item.amount, item.dueOn, item.status, item.paidOn || "", item.method, item.reference]))} className={`${secondaryButton} disabled:opacity-50`}>Save as CSV</button>
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["Choose", "Student", "Scholarship", "Amount", "Due on", "State", "Actions"]} isLoading={isLoading} hasRows={rows.length > 0} emptyMessage="No payment here." minWidth="min-w-[820px]">
+          {rows.map((item) => (
+            <tr key={item.id} className="border-b border-slate-100">
+              <td className="px-4 py-3">{item.status === "DUE" && canPay && <input type="checkbox" aria-label={`Choose ${item.studentName}, ${item.dueOn}`} checked={chosen.includes(item.id)} onChange={(e) => setChosen(e.target.checked ? [...chosen, item.id] : chosen.filter((id) => id !== item.id))} />}</td>
+              <td className="px-4 py-3 text-slate-800">{item.studentName}<span className="block text-xs text-slate-500">{item.studentNo}</span></td>
+              <td className="px-4 py-3 text-slate-700">{item.programName}</td>
+              <td className="px-4 py-3 font-medium text-slate-800">{money(item.amount)}</td>
+              <td className={`whitespace-nowrap px-4 py-3 ${item.isLate ? "font-medium text-red-700" : "text-slate-700"}`}>{item.dueOn}{item.isLate ? " (late)" : ""}</td>
+              <td className="px-4 py-3"><ScholarshipBadge status={item.status} /><span className="mt-1 block text-xs text-slate-500">{item.status === "PAID" ? `${METHOD_LABEL[item.method]}${item.reference ? ` ${item.reference}` : ""}, ${item.paidOn}` : item.note}</span></td>
+              <td className="px-4 py-3">{item.status === "PAID" && canPay && <button onClick={() => undo(item)} aria-label={`Take back the payment to ${item.studentName}`} className={dangerButton}>Take back</button>}</td>
+            </tr>
+          ))}
+        </DataTable>
+      </div>
+      {paying && <PayForm payments={picked} onClose={() => setPaying(false)} onDone={(done) => { setPaying(false); setChosen([]); onChanged(`${done.paid} payment(s) marked paid, ${money(done.total)}.`); reload(); }} />}
+    </section>
+  );
+}
+
+function Awards({ canEnd, onChanged }) {
+  const [filters, setFilters] = useState({ status: "", search: "" });
+  const load = useCallback(() => scholarshipApi.awards(filters), [filters]);
+  const { data, error, isLoading, reload } = useData(load);
+  const [problem, setProblem] = useState("");
+  const end = async (item) => {
+    const reason = window.prompt(`Why does ${item.programName} of ${item.studentName} end? What was given stays; payments still to come are cancelled.`);
+    if (!reason) return;
+    setProblem("");
+    try {
+      await scholarshipApi.endAward(item.id, reason);
+      onChanged("The scholarship has ended.");
+      reload();
+    } catch (err) {
+      setProblem(friendlyError(err));
+    }
+  };
+  return (
+    <section className="space-y-3">
+      <ErrorBanner message={error || problem} />
+      <div className="flex flex-wrap gap-3">
+        <select aria-label="Awards" value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })} className={filterClass}><option value="">All</option><option value="ACTIVE">Running</option><option value="USED">Given in full</option><option value="ENDED">Ended early</option></select>
+        <input aria-label="Find" placeholder="Student or scholarship" value={filters.search} onChange={(e) => setFilters({ ...filters, search: e.target.value })} className={filterClass} />
+      </div>
+      <div className="rounded-xl border border-slate-200 bg-white">
+        <DataTable columns={["Student", "Scholarship", "Waived", "Paid", "Still to pay", "State", "Actions"]} isLoading={isLoading} hasRows={(data || []).length > 0} emptyMessage="Nobody has a scholarship yet." minWidth="min-w-[860px]">
+          {(data || []).map((item) => (
+            <tr key={item.id} className="border-b border-slate-100">
+              <td className="px-4 py-3 text-slate-800">{item.studentName}<span className="block text-xs text-slate-500">{item.studentNo}, {item.study}</span></td>
+              <td className="px-4 py-3 text-slate-700">{item.programName}<span className="block text-xs text-slate-500">{awardLabel(item)}{item.endsOn ? `, until ${item.endsOn}` : ""}</span></td>
+              <td className="px-4 py-3 text-slate-700">{money(item.waived)}</td><td className="px-4 py-3 text-slate-700">{money(item.paid)}</td><td className="px-4 py-3 text-slate-700">{money(item.due)}</td>
+              <td className="px-4 py-3"><ScholarshipBadge status={item.status} />{item.endReason && <span className="mt-1 block text-xs text-slate-500">{item.endReason}</span>}</td>
+              <td className="px-4 py-3">{item.status === "ACTIVE" && canEnd && <button onClick={() => end(item)} aria-label={`End the scholarship of ${item.studentName}`} className={dangerButton}>End</button>}</td>
+            </tr>
+          ))}
+        </DataTable>
+      </div>
+    </section>
+  );
+}
 
 export default function DisbursementsPage() {
-  const [payments, setPayments] = useState(initialPayments);
-  const [filter, setFilter] = useState("All");
-  const [search, setSearch] = useState("");
-
-  const filtered = payments.filter((payment) => {
-    const matchesFilter = filter === "All" || payment.status === filter;
-
-    const matchesSearch =
-      payment.student.toLowerCase().includes(search.toLowerCase()) ||
-      payment.id.toLowerCase().includes(search.toLowerCase()) ||
-      payment.studentId.toLowerCase().includes(search.toLowerCase());
-
-    return matchesFilter && matchesSearch;
-  });
-
-  const updatePayment = (id, status) => {
-    setPayments((prev) =>
-      prev.map((payment) =>
-        payment.id === id
-          ? {
-              ...payment,
-              status,
-              transaction:
-                status === "Paid" && payment.transaction === "—"
-                  ? `TRX-${Date.now().toString().slice(-6)}`
-                  : payment.transaction,
-            }
-          : payment
-      )
-    );
-  };
-
-  const totalPaid = payments
-    .filter((p) => p.status === "Paid")
-    .reduce((sum, p) => sum + p.amount, 0);
-
-  const totalPending = payments
-    .filter((p) => p.status !== "Paid")
-    .reduce((sum, p) => sum + p.amount, 0);
-
+  const { can, isReady } = useMe();
+  const [tab, setTab] = useState("payments");
+  const [notice, setNotice] = useState("");
+  if (isReady && !can("scholarship.read")) return <NoAccess />;
   return (
-    <div className="p-6 min-h-[calc(100vh-4rem)] bg-slate-50">
-
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-slate-800">
-          Scholarship Disbursements
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Track and manage scholarship fund payments
-        </p>
+    <SystemShell title="Awards and payments" subtitle="Who has a scholarship, what came off their fees, and the money to pay them." crumbs={scholarshipCrumbs}>
+      {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
+      <div role="tablist" className="flex gap-4 border-b border-slate-200 text-sm">
+        {[["payments", "Payments to students"], ["awards", "Awards"]].map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`-mb-px border-b-2 px-1 pb-2 ${tab === id ? "border-blue-600 font-medium text-blue-700" : "border-transparent text-slate-600"}`}>{label}</button>)}
       </div>
-
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        {[
-          ["Total Payments", payments.length, "bg-blue-50 border-blue-200 text-blue-700"],
-          ["Total Disbursed", `৳${totalPaid.toLocaleString("en-BD")}`, "bg-green-50 border-green-200 text-green-700"],
-          ["Pending Amount", `৳${totalPending.toLocaleString("en-BD")}`, "bg-orange-50 border-orange-200 text-orange-700"],
-          ["Successful Payments", payments.filter((p) => p.status === "Paid").length, "bg-teal-50 border-teal-200 text-teal-700"],
-        ].map(([label, value, color]) => (
-          <div key={label} className={`p-4 rounded-lg border ${color}`}>
-            <p className="text-xs font-medium opacity-80">{label}</p>
-            <p className="text-2xl font-bold mt-1">{value}</p>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-white rounded-lg border border-slate-200 p-4 mb-4">
-        <div className="flex flex-col md:flex-row gap-3 justify-between">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search student, ID or payment..."
-            className="w-full md:max-w-sm px-3 py-2 text-sm border border-slate-200 rounded-md outline-none focus:ring-2 focus:ring-blue-500"
-          />
-
-          <div className="flex flex-wrap gap-2">
-            {["All", "Pending", "Processing", "Paid"].map((status) => (
-              <button
-                key={status}
-                onClick={() => setFilter(status)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium ${filter === status ? "bg-blue-600 text-white" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"}`}
-              >
-                {status}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
-        <div className="p-4 border-b border-slate-200">
-          <h2 className="font-bold text-slate-700">
-            Payment Records
-          </h2>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="bg-slate-50">
-                {["Payment ID", "Student", "Scholarship", "Amount", "Method", "Date", "Transaction", "Status", "Action"].map((heading) => (
-                  <th key={heading} className="text-left px-4 py-3 text-xs font-semibold text-slate-500 uppercase whitespace-nowrap">{heading}</th>
-                ))}
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((payment) => (
-                <tr key={payment.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 text-xs font-medium text-slate-700">{payment.id}</td>
-
-                  <td className="px-4 py-3">
-                    <p className="text-sm font-medium text-slate-800">{payment.student}</p>
-                    <p className="text-xs text-slate-400">{payment.studentId}</p>
-                  </td>
-
-                  <td className="px-4 py-3 text-sm text-slate-600">{payment.program}</td>
-
-                  <td className="px-4 py-3 text-sm font-bold text-slate-700 whitespace-nowrap">
-                    ৳{payment.amount.toLocaleString("en-BD")}
-                  </td>
-
-                  <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{payment.method}</td>
-
-                  <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{payment.date}</td>
-
-                  <td className="px-4 py-3 text-xs text-slate-500">{payment.transaction}</td>
-
-                  <td className="px-4 py-3">
-                    <span className={`px-2 py-1 rounded-full text-xs font-medium ${payment.status === "Paid" ? "bg-green-100 text-green-700" : payment.status === "Processing" ? "bg-blue-100 text-blue-700" : "bg-orange-100 text-orange-700"}`}>
-                      {payment.status}
-                    </span>
-                  </td>
-
-                  <td className="px-4 py-3">
-                    {payment.status !== "Paid" && (
-                      <button
-                        onClick={() => updatePayment(payment.id, "Paid")}
-                        className="text-xs text-green-600 hover:text-green-700 font-medium whitespace-nowrap"
-                      >
-                        Mark as Paid
-                      </button>
-                    )}
-
-                    {payment.status === "Paid" && (
-                      <span className="text-xs text-slate-400">Completed</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-
-              {filtered.length === 0 && (
-                <tr>
-                  <td colSpan="9" className="text-center py-10 text-sm text-slate-400">
-                    No payment records found.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
+      {tab === "payments" ? <Payments canPay={can("scholarship.manage_payments")} onChanged={setNotice} /> : <Awards canEnd={can("scholarship.approve")} onChanged={setNotice} />}
+    </SystemShell>
   );
 }

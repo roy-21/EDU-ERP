@@ -474,7 +474,11 @@ export const itemsService = {
           created.push(await createItem(tx, actor, rows[index], false));
         } catch (err: any) {
           if (err.code === "23505") fail(409, `Row ${index + 1}: an item with this SKU or barcode already exists.`);
-          fail(err.statusCode || 400, `Row ${index + 1}: ${err.message}`);
+          if (err.statusCode) fail(err.statusCode, `Row ${index + 1}: ${err.message}`);
+          // A value Postgres cannot store (too long, too large, not a date) is this row's mistake; its
+          // own wording names our tables, so it is said in plain words. Anything else is a server fault.
+          if (/^22/.test(err.code || "")) fail(400, `Row ${index + 1}: one of its values cannot be saved. Check its numbers, dates and the length of its text.`);
+          throw err;
         }
       }
       await audit(tx, actor, "inventory.item.import", "item", created[0], `Imported ${created.length} items.`);

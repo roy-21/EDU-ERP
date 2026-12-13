@@ -1,7 +1,5 @@
+import { Board } from "@/components/erp/AnalyticsParts";
 
-import AIAnalyticsList from "../_components/AIAnalyticsList";
-import { aiAnalyticsPages } from "../_components/aiAnalyticsData";
-
-export default function DepartmentAnalyticsPage() {
-  return <AIAnalyticsList config={aiAnalyticsPages.departmentAnalytics} />;
+export default function Page() {
+  return <Board kind="department" title="Departments" subtitle="Departments side by side: results, attendance, students and load." />;
 }

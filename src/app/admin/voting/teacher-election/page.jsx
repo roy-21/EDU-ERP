@@ -1,7 +1,5 @@
+import BallotDesk from "@/components/erp/BallotDesk";
 
-import VotingList from "../_components/VotingList";
-import { votingPages } from "../_components/votingData";
-
-export default function TeacherElectionPage() {
-  return <VotingList config={votingPages["teacher-election"]} />;
+export default function Page() {
+  return <BallotDesk kind="TEACHER_ELECTION" title="Teacher elections" subtitle="Committees, coordinators and awards decided by teachers." />;
 }

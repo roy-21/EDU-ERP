@@ -16,7 +16,7 @@ const DEMO_USERS = [
   { id: "u-guardian1", username: "guardian.imran", email: "guardian@institution.edu", fullName: "Abdul Karim", role: "GUARDIAN" },
   { id: "u-staff1", username: "staff.kamal", email: "staff@institution.edu", fullName: "Shamsul Huda", role: "STAFF" },
 ];
-const DEMO_PASSWORD = "password123";
+export const DEMO_PASSWORD = "password123";
 
 export const seedIdentity = async (client: PoolClient) => {
   for (const [index, module] of MODULES.entries()) {

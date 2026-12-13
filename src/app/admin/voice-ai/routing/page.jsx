@@ -1,6 +1,5 @@
+import { redirect } from "next/navigation";
 
-import VoiceAIWorkspace from "../_components/VoiceAIWorkspace";
-
-export default function RoutingPage() {
-  return <VoiceAIWorkspace pageKey="routing" />;
+export default function Page() {
+  redirect("/admin/voice-ai/routing/callbacks");
 }

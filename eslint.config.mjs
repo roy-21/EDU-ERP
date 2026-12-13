@@ -10,6 +10,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Build output and Python environments of the backend services.
+    "apps/*/dist/**",
+    "**/.venv/**",
+    "**/venv/**",
   ]),
 ]);
 

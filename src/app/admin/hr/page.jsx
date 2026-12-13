@@ -10,6 +10,10 @@ const PAGES = [
   { href: "/admin/hr/employees", title: "Employees", text: "Teachers and staff, with salaries." },
   { href: "/admin/hr/leave", title: "Leave", text: "Requests, decisions and leave types." },
   { href: "/admin/hr/payroll", title: "Payroll", text: "Build, approve and pay each month." },
+  { href: "/admin/hr/attendance", title: "Attendance", text: "Who came, late and absent, and the month's sheet." },
+  { href: "/admin/hr/performance", title: "Performance Reviews", text: "Own words, a reviewer's score, and an answer." },
+  { href: "/admin/hr/promotion", title: "Promotions & Pay Rises", text: "Propose, approve, and it changes on its day." },
+  { href: "/admin/hr/recruitment", title: "Recruitment", text: "Vacancies, a public careers page, and hiring." },
 ];
 
 export default function HrHub() {
@@ -40,11 +44,10 @@ export default function HrHub() {
           </Link>
         ))}
         <Link href="/admin/hr/me" className="rounded-xl border border-slate-200 bg-white p-4 hover:border-blue-300">
-          <p className="font-semibold text-slate-800">My Leave &amp; Payslips</p>
-          <p className="mt-1 text-sm text-slate-500">Apply for leave and see your payslips.</p>
+          <p className="font-semibold text-slate-800">My Work, Leave &amp; Payslips</p>
+          <p className="mt-1 text-sm text-slate-500">Your attendance, leave, payslips and reviews.</p>
         </Link>
       </div>
-      {office && <p className="text-xs text-slate-500">Staff attendance, performance reviews, promotions and recruitment are not built yet.</p>}
     </SystemShell>
   );
 }

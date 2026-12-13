@@ -1,7 +1,6 @@
+import GroupPage from "../_components/GroupPage";
 
-import WorkflowList from "../_components/WorkflowList";
-import { workflowPages } from "../_components/workflowData";
-
-export default function ApprovalWorkflowPage() {
-  return <WorkflowList config={workflowPages.approval} />;
+export default function OwnWorkflowsPage() {
+  return <GroupPage group="GENERAL" allOwn title="Own Workflows" subtitle="Design a request of your own: its questions, who may send it, who signs, and who decides."
+    intro="Requests students send from their portal." />;
 }

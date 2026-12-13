@@ -1,155 +1,6 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 import api from "./api";
 
-// 1. Institutional Overview & Analytics
-export const overviewService = {
-  getKPIs: async () => {
-    try {
-      return await api.get("/overview/kpis");
-    } catch {
-      return {
-        totalStudents: 1240,
-        totalTeachers: 86,
-        totalDepartments: 8,
-        totalRevenue: 2450000,
-        attendanceAverage: 94.6,
-        currency: "BDT",
-        systemName: "NextGen Institutional ERP System",
-        activeModulesCount: 32
-      };
-    }
-  }
-};
-
-// 2. Student Management & Admissions
-export const studentService = {
-  getAll: async () => {
-    try {
-      const res = await api.get("/students");
-      return res.data || res;
-    } catch {
-      return [
-        { id: "stu-001", studentIdNumber: "STD-2026-001", fullName: "Tanvir Ahmed", email: "tanvir@student.edu", department: "Computer Science", currentSemester: 4, cgpa: 3.82, status: "ACTIVE" },
-        { id: "stu-002", studentIdNumber: "STD-2026-002", fullName: "Nusrat Jahan", email: "nusrat@student.edu", department: "Electrical Engineering", currentSemester: 2, cgpa: 3.65, status: "ACTIVE" }
-      ];
-    }
-  },
-  create: (data) => api.post("/admissions/enroll", data),
-  getById: (id) => api.get(`/students/${id}`)
-};
-
-// 3. Teacher & Faculty Management
-export const teacherService = {
-  getAll: async () => {
-    try {
-      return await api.get("/teachers");
-    } catch {
-      return [
-        { id: "tch-01", teacherIdNumber: "TCH-1001", fullName: "Dr. Rafiqul Islam", email: "rafiqul@faculty.edu", phone: "+8801711000001", department: "Computer Science", designation: "Professor", status: "ACTIVE" },
-        { id: "tch-02", teacherIdNumber: "TCH-1002", fullName: "Farzana Yasmin", email: "farzana@faculty.edu", phone: "+8801711000002", department: "Business Administration", designation: "Associate Professor", status: "ACTIVE" }
-      ];
-    }
-  },
-  create: (data) => api.post("/teachers", data)
-};
-
-// 4. Academic & Curriculum
-export const academicService = {
-  getDepartments: async () => {
-    try {
-      return await api.get("/academic/departments");
-    } catch {
-      return [
-        { id: "dept-1", code: "CSE", name: "Computer Science and Engineering", headOfDepartment: "Dr. Rafiqul Islam" },
-        { id: "dept-2", code: "EEE", name: "Electrical and Electronic Engineering", headOfDepartment: "Dr. Kamal Hossain" }
-      ];
-    }
-  },
-  getCourses: async () => {
-    try {
-      return await api.get("/academic/courses");
-    } catch {
-      return [
-        { id: "crs-1", code: "CSE-101", title: "Introduction to Computer Systems", credits: 3 },
-        { id: "crs-2", code: "CSE-201", title: "Data Structures & Algorithms", credits: 4 }
-      ];
-    }
-  }
-};
-
-// 5. Attendance Management
-export const attendanceService = {
-  getRecords: async () => {
-    try {
-      return await api.get("/attendance/records");
-    } catch {
-      return [
-        { id: "att-1", date: "2026-11-01", courseCode: "CSE-401", department: "Computer Science", semester: 4, totalPresent: 42, totalAbsent: 3 }
-      ];
-    }
-  },
-  markAttendance: (data) => api.post("/attendance/bulk", data)
-};
-
-// 6. Examination & Grading
-export const examService = {
-  getSchedules: async () => {
-    try {
-      return await api.get("/examination/schedules");
-    } catch {
-      return [
-        { id: "ex-1", examTitle: "Mid-Term Examination Fall 2026", courseCode: "CSE-401", date: "2026-11-15", timeSlot: "10:00 AM - 12:00 PM", roomNumber: "Room 402" }
-      ];
-    }
-  }
-};
-
-// 8. Guardian Management & Credentials
-export const guardianService = {
-  getAll: async () => {
-    try {
-      return await api.get("/guardians");
-    } catch {
-      return [
-        { id: "grd-01", fullName: "Abdul Karim", email: "abdul.karim@email.com", phone: "+8801819000001", relationship: "Father", portalUsername: "guardian.abdul", status: "ACTIVE" },
-        { id: "grd-02", fullName: "Fatema Begum", email: "fatema.begum@email.com", phone: "+8801819000002", relationship: "Mother", portalUsername: "guardian.fatema", status: "ACTIVE" }
-      ];
-    }
-  },
-  provisionCredentials: (data) => api.post("/guardians/provision", data)
-};
-
-// 10. System Configuration & RBAC (All 32 Modules)
+// System configuration & RBAC (All 32 Modules)
 export const systemService = {
   getModules: async () => {
     try {
@@ -162,20 +13,7 @@ export const systemService = {
   getSettingsSection: (section) => api.get(`/settings/${section}?full=1`),
   saveSettingsSection: (section, data) => api.put(`/settings/${section}`, data),
   deleteTable: (slug) => api.delete(`/system/tables/${slug}`),
-  getSettings: async () => {
-    try {
-      return await api.get("/settings/general");
-    } catch {
-      return {
-        systemName: "NextGen Institutional ERP System",
-        supportEmail: "support@institution.edu",
-        currency: "BDT",
-        timezone: "Asia/Dhaka (GMT+6)",
-        maintenanceMode: false
-      };
-    }
-  },
-  updateSettings: (data) => api.put("/settings/general", data),
+  getSettingsOverview: () => api.get("/settings/overview"),
   getRoles: async () => {
     try {
       return await api.get("/system/roles");
@@ -219,19 +57,6 @@ export const systemService = {
     }
   },
   updateGradingConfig: (data) => api.put("/system/grading-config", data)
-};
-
-// 11. AI Gateway & Predictions (via Core ERP Hub)
-export const aiService = {
-  predictAcademicRisk: (data) => api.post("/ai/predict/risk", data),
-  getStudentPrediction: (studentId) => api.get(`/ai/students/${studentId}/prediction`),
-  getRecommendations: (studentId) => api.get(`/ai/students/${studentId}/recommendations`)
-};
-
-// 12. Voice & Message Assistant (via Core ERP Hub)
-export const voiceService = {
-  getSessions: () => api.get("/voice/sessions"),
-  getTranscripts: (sessionId) => api.get(`/voice/transcripts/${sessionId}`)
 };
 
 // Hostel Management

@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { tenancyApi } from "@/lib/identityServices";
 
-const TYPES = ["University", "College", "School", "Madrasa", "Training Center", "Other"];
+// Used until the server's list arrives (and if it cannot be loaded).
+const FALLBACK_TYPES = [{ id: "University", label: "University", kind: "EDUCATION", suggested: [] }];
+const KIND_LABEL = { EDUCATION: "Education", ACCOMMODATION: "Hostel and accommodation", AUTHORITY: "Government and education authorities", OTHER: "Other" };
 const input = "w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
 const taka = (value) => `৳${Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 
@@ -19,6 +21,9 @@ function Text({ id, label, value, onChange, ...props }) {
 
 export default function RegisterPage() {
   const [plans, setPlans] = useState(null);
+  const [types, setTypes] = useState(FALLBACK_TYPES);
+  // Until someone ticks a module, choosing a type fills in the modules that type usually takes.
+  const [picked, setPicked] = useState(false);
   const [form, setForm] = useState({ institutionName: "", institutionCode: "", type: "University", contactName: "", email: "", phone: "", address: "", note: "" });
   const [modules, setModules] = useState([]);
   const [cycle, setCycle] = useState("MONTHLY");
@@ -30,7 +35,28 @@ export default function RegisterPage() {
 
   useEffect(() => {
     tenancyApi.plans().then(setPlans).catch(() => setError("The module list could not be loaded. Please try again later."));
+    tenancyApi.types().then((list) => {
+      setTypes(list);
+      setModules((current) => (current.length ? current : list.find((t) => t.id === "University")?.suggested || []));
+    }).catch(() => {});
   }, []);
+
+  const chooseType = (id) => {
+    set("type")(id);
+    const type = types.find((t) => t.id === id);
+    const before = types.find((t) => t.id === form.type)?.kind;
+    // A different kind of subscriber starts again from its own modules (hidden ones never stay ticked).
+    if (type && (!picked || type.kind !== before)) {
+      setModules(type.suggested);
+      if (type.kind !== before) setPicked(false);
+    }
+  };
+  const toggle = (id, on) => {
+    setPicked(true);
+    setModules(on ? [...modules, id] : modules.filter((item) => item !== id));
+  };
+  const kinds = [...new Set(types.map((t) => t.kind))];
+  const isHostel = types.find((t) => t.id === form.type)?.kind === "ACCOMMODATION";
 
   // The total shown is the server's own calculation.
   useEffect(() => {
@@ -39,10 +65,12 @@ export default function RegisterPage() {
     return () => { isCurrent = false; };
   }, [modules, cycle]);
 
+  const kindNow = types.find((t) => t.id === form.type)?.kind;
+  // An authority takes the authority modules; everyone else never sees them.
   const grouped = useMemo(() => {
-    const optional = (plans || []).filter((item) => !item.isCore);
+    const optional = (plans || []).filter((item) => !item.isCore && (kindNow === "AUTHORITY") === (item.category === "Authority"));
     return [...new Set(optional.map((item) => item.category))].map((category) => ({ category, items: optional.filter((item) => item.category === category) }));
-  }, [plans]);
+  }, [plans, kindNow]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -79,18 +107,24 @@ export default function RegisterPage() {
       <form onSubmit={submit} className="mx-auto max-w-5xl space-y-6" noValidate>
         <div>
           <Link href="/" className="text-sm text-blue-700 hover:underline">← Home</Link>
-          <h1 className="mt-2 text-3xl font-extrabold text-slate-900">Register your institution</h1>
-          <p className="mt-1 text-slate-600">Choose your modules. Your account opens once our team approves the registration.</p>
+          <h1 className="mt-2 text-3xl font-extrabold text-slate-900">Register your institution or hostel</h1>
+          <p className="mt-1 text-slate-600">Take only the modules you need; you can add more later. Your account opens once our team approves the registration.</p>
         </div>
 
         <section className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-white p-6 md:grid-cols-2">
           <Text id="reg-name" label="Institution name *" value={form.institutionName} onChange={set("institutionName")} maxLength={255} required />
           <Text id="reg-code" label="Short code * (2 to 20 letters or numbers)" value={form.institutionCode} onChange={(value) => set("institutionCode")(value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))} maxLength={20} required />
           <div>
-            <label htmlFor="reg-type" className="mb-1 block text-sm font-medium text-slate-700">Type</label>
-            <select id="reg-type" value={form.type} onChange={(e) => set("type")(e.target.value)} className={input}>
-              {TYPES.map((type) => <option key={type}>{type}</option>)}
+            <label htmlFor="reg-type" className="mb-1 block text-sm font-medium text-slate-700">What are you registering?</label>
+            <select id="reg-type" value={form.type} onChange={(e) => chooseType(e.target.value)} className={input}>
+              {kinds.map((kind) => (
+                <optgroup key={kind} label={KIND_LABEL[kind] || kind}>
+                  {types.filter((t) => t.kind === kind).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </optgroup>
+              ))}
             </select>
+            {kindNow === "AUTHORITY" && <p className="mt-1 text-xs text-slate-500">An authority sees institutions in its area only when each one agrees, and only their totals. Our team checks every authority before approving it.</p>}
+            {isHostel && <p className="mt-1 text-xs text-slate-500">A hostel can run on its own: take just the Hostel module. Your residents get their own sign-in to see their seat, rent and meals.</p>}
           </div>
           <Text id="reg-contact" label="Your name *" value={form.contactName} onChange={set("contactName")} maxLength={150} required />
           <Text id="reg-email" label="Email * (your admin sign-in goes here)" type="email" value={form.email} onChange={set("email")} maxLength={255} required />
@@ -117,7 +151,7 @@ export default function RegisterPage() {
                 {group.items.map((item) => (
                   <label key={item.id} className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${modules.includes(item.id) ? "border-blue-500 bg-blue-50" : "border-slate-200"}`}>
                     <span className="flex items-center gap-2">
-                      <input type="checkbox" checked={modules.includes(item.id)} onChange={(e) => setModules(e.target.checked ? [...modules, item.id] : modules.filter((id) => id !== item.id))} />
+                      <input type="checkbox" checked={modules.includes(item.id)} onChange={(e) => toggle(item.id, e.target.checked)} />
                       {item.icon} {item.name}
                     </span>
                     <span className="whitespace-nowrap text-slate-500">{taka(item.monthlyPrice)}/mo</span>

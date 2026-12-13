@@ -51,7 +51,7 @@ export function generateUsername(fullName: string, role: string): string {
 /**
  * Generates a strong temporary password.
  * Pattern: <Uppercase><lowercase><digits><symbol>  — minimum 12 chars
- * e.g. Erp@4812XqR!
+ * e.g. Kq@4812XqR!
  */
 export function generateTemporaryPassword(): string {
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -133,7 +133,7 @@ export function dispatchCredentials(params: {
   console.log(`=============================================================\n`);
 
   // TODO (Production):
-  // await smsService.send(phone, `Your ERP login: ${username} / ${temporaryPassword}`);
-  // await emailService.send(email, "ERP Portal Credentials", template);
+  // await smsService.send(phone, `Your CERIMS login: ${username} / ${temporaryPassword}`);
+  // await emailService.send(email, "CERIMS Login Details", template);
 }
 

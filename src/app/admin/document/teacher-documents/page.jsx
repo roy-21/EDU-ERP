@@ -1,7 +1,5 @@
-
-import DocumentList from "../_components/DocumentList";
-import { documentPages } from "../_components/documentData";
+import DocumentDesk from "@/components/erp/DocumentDesk";
 
 export default function TeacherDocumentsPage() {
-  return <DocumentList config={documentPages.teacherDocuments} />;
+  return <DocumentDesk path="/admin/document/teacher-documents" title="Teacher documents" subtitle="Appointment letters, certificates and contracts of teachers." kinds={["TEACHER"]} />;
 }

@@ -25,6 +25,33 @@ STT_MODELS = {"en": os.getenv("VOICE_STT_MODEL_EN", STT_MODEL), "bn": os.getenv(
 TTS_MODELS = {"bn": os.getenv("VOICE_TTS_MODEL_BN", "facebook/mms-tts-ben"), "en": os.getenv("VOICE_TTS_MODEL_EN", "facebook/mms-tts-eng")}
 MAX_SECONDS = int(os.getenv("VOICE_MAX_SECONDS", "60"))
 
+# Whisper writes Bangla much better when it is shown the words callers use: the prompt reads
+# as earlier text, so it steers spelling towards these words without being copied into the result.
+BN_PROMPT = os.getenv("VOICE_STT_PROMPT_BN", "প্রশ্ন: হোস্টেলের খাবার কখন দেওয়া হয়? সকালের নাস্তা, দুপুরের খাবার, রাতের খাবার। "
+                      "লাইব্রেরি কখন খোলা থাকে? টিউশন ফি কত টাকা? পরীক্ষা, ফলাফল, হাজিরা, উপস্থিতি, ক্লাস, শিক্ষক, ওয়ার্ডেন, অফিস কোথায়?")
+EN_PROMPT = "Question:"
+# Measured on Bangla questions: a wider beam was slower and no more accurate than this prompt alone.
+BN_BEAMS = int(os.getenv("VOICE_STT_BEAMS_BN", "1"))
+
+# Whisper sometimes writes U+09B5 (not a Bangla letter; it means a "w/v" sound, as in খা঵ার)
+# or a broken character. Bangla words are then matched by sound, where ব is the closest.
+_BROKEN = {"঵": "ব", "�": ""}
+
+
+def clean_transcript(text: str, language: str) -> str:
+    if language == "bn":
+        for wrong, right in _BROKEN.items():
+            text = text.replace(wrong, right)
+        text = "".join(char for char in text if not ("ঀ" <= char <= "৿") or char.isprintable())
+    text = " ".join(text.split())
+    # On silence Whisper can repeat its prompt back; that is not a question. (A real question may
+    # be one of the prompt's sentences, so only the whole prompt or its "Question:" lead is dropped.)
+    said = text.strip("?।.!,: ")
+    prompt = BN_PROMPT if language == "bn" else EN_PROMPT
+    if said in ("প্রশ্ন", "Question", prompt.strip("?।.!,: ")):
+        return ""
+    return text
+
 _lock = threading.Lock()
 _whispers = {}
 _voices = {}
@@ -115,10 +142,10 @@ def transcribe(audio: bytes, language_hint: Optional[str] = None) -> Tuple[str, 
             scores = dict(probabilities)
             language = "bn" if scores.get("bn", 0) >= scores.get("en", 0) else "en"
         model = _load_whisper(STT_MODELS[language])
-        segments, _ = model.transcribe(samples, language=language, beam_size=1, vad_filter=True,
-                                       initial_prompt="প্রশ্ন:" if language == "bn" else "Question:")
+        segments, _ = model.transcribe(samples, language=language, beam_size=BN_BEAMS if language == "bn" else 1, vad_filter=True,
+                                       initial_prompt=BN_PROMPT if language == "bn" else EN_PROMPT)
         text = " ".join(segment.text.strip() for segment in segments).strip()
-    return text, language, audio_ms
+    return clean_transcript(text, language), language, audio_ms
 
 
 # ---- Text to speech -------------------------------------------------------------------------

@@ -1,5 +1,5 @@
+import hmac
 from fastapi import FastAPI, HTTPException, Header, Depends
-from fastapi.middleware.cors import CORSMiddleware
 from typing import Optional
 from app.config import settings
 from app.models import (
@@ -12,27 +12,28 @@ from app.ml.risk_model import risk_predictor
 from app.ml.gpa_model import gpa_predictor
 from app.rag.engine import rag_engine
 from app.nlp.classifier import nlp_classifier
+from app.classroom.routes import router as classroom_router
+from app.lms.feedback import router as lms_router
+from app.allocator.routes import router as allocator_router
+from app.forecast.routes import router as forecast_router
 
 app = FastAPI(
-    title="Institution ERP — AI Backend Service",
-    description="Independent ML, RAG, and NLP Engine for Multi-Institution ERP",
+    title="CERIMS — AI Backend Service",
+    description="Independent ML, RAG, and NLP Engine for CERIMS (Centralized Education Resource and Information Management System)",
     version="1.0.0"
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
+# Only core-api calls this service; browsers never do, so there is no CORS and every AI endpoint
+# needs core-api's service token, in development too.
 def verify_service_token(x_service_token: Optional[str] = Header(None)):
-    if settings.ENVIRONMENT == "development":
-        return True
-    if not x_service_token or x_service_token != settings.SERVICE_SECRET:
+    if not x_service_token or not hmac.compare_digest(x_service_token, settings.SERVICE_SECRET):
         raise HTTPException(status_code=401, detail="Invalid or missing X-Service-Token")
     return True
+
+app.include_router(classroom_router, dependencies=[Depends(verify_service_token)])
+app.include_router(lms_router, dependencies=[Depends(verify_service_token)])
+app.include_router(allocator_router, dependencies=[Depends(verify_service_token)])
+app.include_router(forecast_router, dependencies=[Depends(verify_service_token)])
 
 @app.get("/api/v1/health")
 def health_check():

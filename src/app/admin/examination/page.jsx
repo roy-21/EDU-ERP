@@ -7,6 +7,11 @@ import { useMe } from "@/lib/useMe";
 import { DataTable, ErrorBanner, FormModal, NoAccess, SystemShell, TextField, dangerButton, filterClass, friendlyError, linkButton, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 
 const loadSessions = () => structureApi.list("sessions");
+const PAGES = [
+  { href: "schedule", label: "Timetable" }, { href: "seat-plan", label: "Seat Plan" }, { href: "marks-entry", label: "Marks Entry" }, { href: "result", label: "Results" },
+  { href: "tabulation", label: "Tabulation" }, { href: "transcript", label: "Transcripts", office: true }, { href: "retake", label: "Retakes", office: true },
+  { href: "improvement", label: "Improvements", office: true },
+];
 
 function ExamForm({ exam, sessionId, remaining, onClose, onSaved }) {
   const [form, setForm] = useState({ name: exam?.name || "", weight: String(exam?.weight ?? remaining), defaultMaxMarks: String(exam?.defaultMaxMarks ?? 100), startsOn: exam?.startsOn || "", endsOn: exam?.endsOn || "" });
@@ -62,8 +67,7 @@ export default function ExaminationPage() {
       subtitle="Exams of a session and their weights. Marks are entered per class; results are worked out from the grading scale."
       actions={
         <>
-          <Link href="/admin/examination/marks-entry" className={secondaryButton}>Marks Entry</Link>
-          <Link href="/admin/examination/result" className={secondaryButton}>Results</Link>
+          {PAGES.filter((page) => !page.office || canManage).map((page) => <Link key={page.href} href={`/admin/examination/${page.href}`} className={secondaryButton}>{page.label}</Link>)}
           {canManage && <button onClick={() => setModal({})} disabled={!current || total >= 100} className={`${primaryButton} disabled:opacity-50`}>New Exam</button>}
         </>
       }

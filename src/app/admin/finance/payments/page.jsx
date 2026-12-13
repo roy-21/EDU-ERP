@@ -26,7 +26,7 @@ export default function CollectPaymentPage() {
       crumbs={[{ href: "/admin/finance", label: "Finance" }]}>
       <ErrorBanner message={error} />
       <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-600">
-        This records money already received. Online payment for tuition is not connected yet; hostel rent uses its own bKash flow.
+        This records money already received at the desk. Payments guardians and students make with bKash from the portal are recorded by themselves; see Online Payments.
       </p>
       <form className="flex flex-wrap gap-3" onSubmit={(e) => { e.preventDefault(); setApplied(search); }}>
         <input aria-label="Find student or invoice" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Student name, ID or invoice no." className={`${filterClass} min-w-[18rem]`} />

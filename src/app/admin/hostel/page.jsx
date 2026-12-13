@@ -21,7 +21,7 @@ export default function HostelDashboard() {
             Hostel Control Board
           </h1>
           <p className="mt-1 text-sm text-slate-500">
-            Manage hostel rooms, seats, student allocation, maintenance, meals,
+            Manage hostel rooms, seats, allocation, maintenance, meals,
             visitors and hostel fees.
           </p>
         </div>

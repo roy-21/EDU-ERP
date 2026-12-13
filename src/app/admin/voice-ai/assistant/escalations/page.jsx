@@ -4,9 +4,12 @@ import { useCallback, useState } from "react";
 import { assistantApi } from "@/lib/assistantApi";
 import { useMe } from "@/lib/useMe";
 import { DataTable, ErrorBanner, FormModal, NoAccess, SystemShell, filterClass, formatDateTime, inputClass, linkButton, dangerButton, useData } from "@/components/erp/ui";
-import { CHANNEL_STATUS, CRUMBS, ESC_STATUS, Notice, SectionTabs, StatusPill, textareaClass } from "../_components/assistantUi";
+import { CHANNEL_STATUS, CRUMBS, Notice, SectionTabs, StatusPill, textareaClass } from "../_components/assistantUi";
+import { STAGE, StagePill, TimelineModal } from "../_components/workflowViews";
 
-// Questions the assistant could not answer, who they went to, and whether they arrived.
+// Every forwarded question: who has it, where it stands, and its private timeline. Who may
+// reassign, answer or close is decided by the server; buttons only follow it.
+
 function AnswerForm({ escalation, onClose, onDone }) {
   const [answer, setAnswer] = useState("");
   const [answeredBy, setAnsweredBy] = useState(escalation.contactName || "");
@@ -14,7 +17,7 @@ function AnswerForm({ escalation, onClose, onDone }) {
     <FormModal title="Record an answer" submitLabel="Save for review" submitDisabled={!answer.trim()} onClose={onClose}
       onSubmit={async () => {
         await assistantApi.answerEscalation(escalation.id, { answer, answeredBy });
-        onDone("Saved. It is waiting in Review — approve it there before the assistant uses it.");
+        onDone("Saved. It is waiting in Knowledge Review — accept it there before the assistant uses it.");
       }}>
       <p className="text-sm text-slate-700 sm:col-span-2"><span className="font-medium">Question:</span> {escalation.question}</p>
       <div className="sm:col-span-2">
@@ -29,21 +32,39 @@ function AnswerForm({ escalation, onClose, onDone }) {
   );
 }
 
-function ResendForm({ escalation, contacts, onClose, onDone }) {
-  const [contactId, setContactId] = useState(escalation.contactId || contacts[0]?.id || "");
+function AssignForm({ escalation, contacts, onClose, onDone }) {
+  const [mode, setMode] = useState("auto");
+  const [contactId, setContactId] = useState(escalation.contactId || "");
+  const [reason, setReason] = useState("");
+  const usable = contacts.filter((contact) => contact.isActive);
   return (
-    <FormModal title="Send to a responsible person" submitLabel="Send" submitDisabled={!contactId} onClose={onClose}
+    <FormModal title="Assign to a responsible person" submitLabel="Assign" submitDisabled={mode === "manual" && !contactId} onClose={onClose}
       onSubmit={async () => {
-        await assistantApi.resend(escalation.id, contactId);
-        onDone("Sent again with a new private link.");
+        await assistantApi.reassign(escalation.id, mode === "auto" ? { auto: true, reason } : { contactId, reason });
+        onDone("Assigned. The person sees it in their workspace (and by SMS or email if they use those).");
       }}>
       <p className="text-sm text-slate-700 sm:col-span-2"><span className="font-medium">Question:</span> {escalation.question}</p>
+      <fieldset className="space-y-2 text-sm sm:col-span-2">
+        <label className="flex items-start gap-2"><input type="radio" checked={mode === "auto"} onChange={() => setMode("auto")} className="mt-1" />
+          <span><span className="font-medium">Least-loaded eligible person</span><span className="block text-slate-500">Someone other than the current person, with the fewest open questions and not on leave.</span></span></label>
+        <label className="flex items-start gap-2"><input type="radio" checked={mode === "manual"} onChange={() => setMode("manual")} className="mt-1" />
+          <span className="font-medium">Choose a person</span></label>
+      </fieldset>
+      {mode === "manual" && (
+        <div className="sm:col-span-2">
+          <select aria-label="Person" value={contactId} onChange={(e) => setContactId(e.target.value)} className={inputClass}>
+            <option value="">Pick a person</option>
+            {usable.map((contact) => (
+              <option key={contact.id} value={contact.id} disabled={Boolean(contact.problem)}>
+                {contact.name}{contact.title ? ` — ${contact.title}` : ""} · {contact.openCount ?? 0} open{contact.problem ? ` · ${contact.problem}` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="sm:col-span-2">
-        <label htmlFor="e-contact" className="mb-1 block text-sm font-medium text-slate-700">Person</label>
-        <select id="e-contact" value={contactId} onChange={(e) => setContactId(e.target.value)} className={inputClass}>
-          {contacts.length === 0 && <option value="">Add a responsible person first</option>}
-          {contacts.filter((contact) => contact.isActive).map((contact) => <option key={contact.id} value={contact.id}>{contact.name}{contact.title ? ` — ${contact.title}` : ""} ({contact.channels.join(", ")})</option>)}
-        </select>
+        <label htmlFor="a-reason" className="mb-1 block text-sm font-medium text-slate-700">Reason (kept in the timeline)</label>
+        <input id="a-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} className={inputClass} />
       </div>
     </FormModal>
   );
@@ -67,15 +88,21 @@ function CloseForm({ escalation, onClose, onDone }) {
 
 export default function EscalationsPage() {
   const { can, isReady } = useMe();
-  const [status, setStatus] = useState("");
-  const load = useCallback(() => Promise.all([assistantApi.escalations(status), assistantApi.contacts()]), [status]);
+  const canSee = can("voice-ai.manage_escalations", "voice-ai.reassign_questions", "voice-ai.view_history");
+  const canManage = can("voice-ai.manage_escalations");
+  const canReassign = can("voice-ai.reassign_questions", "voice-ai.manage_escalations");
+  const [filters, setFilters] = useState({ stage: "", categoryId: "" });
+  const load = useCallback(() => (canSee
+    ? Promise.all([assistantApi.escalations(filters), canReassign ? assistantApi.contacts() : Promise.resolve([]), assistantApi.categories().catch(() => [])])
+    : Promise.resolve([[], [], []])), [canSee, canReassign, filters]);
   const { data, error, isLoading, reload } = useData(load);
   const [form, setForm] = useState(null);
+  const [timelineId, setTimelineId] = useState(null);
   const [notice, setNotice] = useState("");
-  const [items, contacts] = data || [[], []];
+  const [items, contacts, categories] = data || [[], [], []];
 
   if (!isReady) return null;
-  if (!can("voice-ai.manage_escalations")) return <NoAccess />;
+  if (!canSee) return <NoAccess />;
   const done = (text) => {
     setForm(null);
     setNotice(text);
@@ -84,49 +111,58 @@ export default function EscalationsPage() {
   const open = (escalation) => !["ANSWERED", "CLOSED"].includes(escalation.status);
 
   return (
-    <SystemShell title="Forwarded Questions" crumbs={CRUMBS} subtitle="Questions the assistant could not answer. Each goes to the responsible person by SMS, email or call; their answer waits for review.">
+    <SystemShell title="Question Workflow" crumbs={CRUMBS} subtitle="Questions the assistant could not answer (or that were marked incorrect): who has each, where it stands, and its full history.">
       <SectionTabs can={can} />
       <ErrorBanner message={error} />
       <Notice text={notice} />
-      <select aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)} className={filterClass}>
-        <option value="">All</option><option value="WAITING_ADMIN">Needs admin</option><option value="SENT">Waiting for answer</option>
-        <option value="FAILED">Delivery failed</option><option value="ANSWERED">Answered</option><option value="CLOSED">Closed</option>
-      </select>
+      <div className="flex flex-wrap gap-2">
+        <select aria-label="Stage" value={filters.stage} onChange={(e) => setFilters({ ...filters, stage: e.target.value })} className={filterClass}>
+          <option value="">Every stage</option>{Object.entries(STAGE).map(([key, [label]]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+        <select aria-label="Category" value={filters.categoryId} onChange={(e) => setFilters({ ...filters, categoryId: e.target.value })} className={filterClass}>
+          <option value="">Every category</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+        </select>
+      </div>
       <div className="rounded-xl border border-slate-200 bg-white p-1">
-        <DataTable columns={["Question", "Sent to", "Status", "SMS", "Email", "Call", "Answer", ""]} isLoading={isLoading} hasRows={items.length > 0}
+        <DataTable columns={["Question", "Category", "With", "Stage", "Deadline", "Delivery", "Answer", ""]} isLoading={isLoading} hasRows={items.length > 0}
           emptyMessage="No forwarded questions.">
           {items.map((item) => (
             <tr key={item.id} className="border-b border-slate-100 align-top">
-              <td className="max-w-xs px-4 py-3"><span className="font-medium text-slate-800">{item.question}</span><span className="block text-xs text-slate-500">{item.askerName || "A user"} · {formatDateTime(item.askedAt)}</span></td>
+              <td className="max-w-xs px-4 py-3">
+                <span className="font-medium text-slate-800">{item.question}</span>
+                <span className="block text-xs text-slate-500">{item.askerName || "A user"} · {formatDateTime(item.askedAt)}{item.source === "VERIFICATION" ? " · marked incorrect" : ""}</span>
+              </td>
+              <td className="px-4 py-3 text-slate-600">{item.categoryName || "—"}</td>
               <td className="px-4 py-3 text-slate-700">{item.contactName || <span className="text-slate-400">Nobody</span>}<span className="block text-xs text-slate-500">{item.contactTitle}</span></td>
               <td className="px-4 py-3">
-                <StatusPill map={ESC_STATUS} value={item.status} />
+                <StagePill stage={item.stage} />
+                {item.correctionRound > 0 && <span className="mt-1 block text-xs text-slate-500">Correction round {item.correctionRound}</span>}
                 {item.lastError && open(item) && <span className="mt-1 block max-w-[14rem] text-xs text-red-700">{item.lastError}</span>}
-                {item.nextAttemptAt && open(item) && <span className="block text-xs text-slate-500">Retry {formatDateTime(item.nextAttemptAt)}</span>}
               </td>
-              <td className="px-4 py-3"><StatusPill map={CHANNEL_STATUS} value={item.smsStatus} /></td>
-              <td className="px-4 py-3"><StatusPill map={CHANNEL_STATUS} value={item.emailStatus} /></td>
-              <td className="px-4 py-3"><StatusPill map={CHANNEL_STATUS} value={item.callStatus} /></td>
+              <td className={`whitespace-nowrap px-4 py-3 ${item.overdue ? "font-medium text-red-700" : "text-slate-500"}`}>{item.dueAt ? formatDateTime(item.dueAt) : "—"}{item.overdue ? " · overdue" : ""}</td>
+              <td className="px-4 py-3 text-xs">
+                <span className="flex items-center gap-1">SMS <StatusPill map={CHANNEL_STATUS} value={item.smsStatus} /></span>
+                <span className="mt-1 flex items-center gap-1">Email <StatusPill map={CHANNEL_STATUS} value={item.emailStatus} /></span>
+              </td>
               <td className="max-w-xs px-4 py-3 text-slate-700">
                 {item.answer ? <><span className="line-clamp-3 whitespace-pre-line">{item.answer}</span><span className="block text-xs text-slate-500">{item.answeredBy} · {formatDateTime(item.answeredAt)}</span></> : item.closedNote || "—"}
-                {item.reviewStatus && <span className="block text-xs text-blue-700">Review: {item.reviewStatus.toLowerCase()}</span>}
               </td>
               <td className="px-4 py-3">
-                {open(item) && (
-                  <div className="flex flex-col gap-1.5">
-                    <button onClick={() => setForm({ kind: "answer", item })} className={linkButton}>Record answer</button>
-                    <button onClick={() => setForm({ kind: "resend", item })} className={linkButton}>{item.contactId ? "Send again" : "Send to someone"}</button>
-                    <button onClick={() => setForm({ kind: "close", item })} className={dangerButton}>Close</button>
-                  </div>
-                )}
+                <div className="flex flex-col gap-1.5">
+                  <button onClick={() => setTimelineId(item.id)} className={linkButton}>Workflow</button>
+                  {open(item) && canReassign && <button onClick={() => setForm({ kind: "assign", item })} className={linkButton}>{item.contactId ? "Reassign" : "Assign"}</button>}
+                  {open(item) && canManage && <button onClick={() => setForm({ kind: "answer", item })} className={linkButton}>Record answer</button>}
+                  {open(item) && canManage && <button onClick={() => setForm({ kind: "close", item })} className={dangerButton}>Close</button>}
+                </div>
               </td>
             </tr>
           ))}
         </DataTable>
       </div>
       {form?.kind === "answer" && <AnswerForm escalation={form.item} onClose={() => setForm(null)} onDone={done} />}
-      {form?.kind === "resend" && <ResendForm escalation={form.item} contacts={contacts} onClose={() => setForm(null)} onDone={done} />}
+      {form?.kind === "assign" && <AssignForm escalation={form.item} contacts={contacts} onClose={() => setForm(null)} onDone={done} />}
       {form?.kind === "close" && <CloseForm escalation={form.item} onClose={() => setForm(null)} onDone={done} />}
+      {timelineId && <TimelineModal escalationId={timelineId} onClose={() => setTimelineId(null)} />}
     </SystemShell>
   );
 }

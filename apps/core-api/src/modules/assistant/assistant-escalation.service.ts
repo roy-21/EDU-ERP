@@ -4,10 +4,14 @@ import { config } from "../../config/environment";
 import { postgresService } from "../../database/postgres";
 import { newId, toIso } from "../hostel/hostel.common";
 import { isSmtpConfigured, renderEmailHtml, sendSmtpMail } from "../hostel/hostel-email.service";
-import { Actor, audit } from "../identity/identity.service";
+import { Actor, audit, permissionsOfUser } from "../identity/identity.service";
 import { email as emailOf, fail, inTx, oneOf, phone as phoneOf, text } from "../academics/academics.common";
 import { assistantEngine } from "./assistant-engine.client";
-import { languageOf, termsOf } from "./assistant-text";
+import { languageOf } from "./assistant-text";
+import { withUsage } from "./assistant-usage";
+import {
+  addEvent, addVersion, assign, candidatesOf, categoryOf, chooseResponsible, eligibility, nameOfUser, OPEN_STATUSES, stageOf, versionsOf,
+} from "./assistant-workflow.service";
 
 // Questions the assistant could not answer go to a responsible person. They answer through a
 // private link (or an admin records an answer given by phone); the answer then waits for an
@@ -27,6 +31,8 @@ export const settingsService = {
       timezone: row?.timezone || "Asia/Dhaka",
       minConfidence: row ? Number(row.min_confidence) : 0.6,
       adminEmail: row?.admin_email || "",
+      leavePolicy: row?.leave_policy || "REASSIGN",
+      defaultDeadlineHours: row?.default_deadline_hours ? Number(row.default_deadline_hours) : null,
       updatedBy: row?.updated_by || "",
       updatedAt: toIso(row?.updated_at || null),
     };
@@ -42,11 +48,17 @@ export const settingsService = {
     const minConfidence = Number(body?.minConfidence ?? 0.6);
     if (!Number.isFinite(minConfidence) || minConfidence < 0.3 || minConfidence > 0.95) fail(400, "Confidence must be from 0.3 to 0.95.");
     const adminEmail = emailOf(body?.adminEmail, "Admin email") || "";
+    const leavePolicy = oneOf(body?.leavePolicy, "Leave policy", ["REASSIGN", "KEEP"] as const, "REASSIGN");
+    const rawHours = body?.defaultDeadlineHours;
+    const hours = rawHours === undefined || rawHours === null || rawHours === "" ? null : Number(rawHours);
+    if (hours !== null && (!Number.isInteger(hours) || hours < 1 || hours > 2160)) fail(400, "The default deadline must be a whole number of hours from 1 to 2160.");
     await inTx(async (tx) => {
       await tx.query(
-        `INSERT INTO ai_settings (institution_id, timezone, min_confidence, admin_email, updated_by, updated_at) VALUES ($1, $2, $3, $4, $5, NOW())
-         ON CONFLICT (institution_id) DO UPDATE SET timezone = $2, min_confidence = $3, admin_email = $4, updated_by = $5, updated_at = NOW()`,
-        [actor.institutionId, timezone, minConfidence, adminEmail, actor.email]
+        `INSERT INTO ai_settings (institution_id, timezone, min_confidence, admin_email, leave_policy, default_deadline_hours, updated_by, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+         ON CONFLICT (institution_id) DO UPDATE SET timezone = $2, min_confidence = $3, admin_email = $4, leave_policy = $5,
+           default_deadline_hours = $6, updated_by = $7, updated_at = NOW()`,
+        [actor.institutionId, timezone, minConfidence, adminEmail, leavePolicy, hours, actor.email]
       );
       await audit(tx, actor, "assistant.settings.update", "ai_settings", actor.institutionId, `Assistant settings: ${timezone}, confidence ${minConfidence}.`);
     });
@@ -108,9 +120,16 @@ const contactFromRow = (row: any) => ({
   email: row.email,
   userId: row.user_id,
   topics: row.topics || [],
+  categoryIds: row.category_ids || [],
+  capacity: row.capacity === null || row.capacity === undefined ? null : Number(row.capacity),
   channels: row.channels || [],
   isDefault: row.is_default,
   isActive: row.is_active,
+  openCount: row.open_count === undefined ? undefined : Number(row.open_count),
+  onLeave: row.on_leave === undefined ? undefined : Boolean(row.on_leave),
+  userRole: row.user_role || "",
+  problem: row.problem || "",
+  lastAssignedAt: toIso(row.last_assigned_at || null),
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 });
@@ -130,9 +149,23 @@ const contactInput = async (institutionId: string, body: any) => {
   if (channels.includes("EMAIL") && !email) fail(400, "An email address is needed to send email.");
   if (channels.includes("PANEL") && !userId) fail(400, "Pick the person's user account to show questions in their panel.");
   if (userId) {
-    const user = (await postgresService.query("SELECT 1 FROM erp_users WHERE institution_id = $1 AND id = $2", [institutionId, userId])).rows[0];
+    const user = (await postgresService.query("SELECT full_name, status FROM erp_users WHERE institution_id = $1 AND id = $2", [institutionId, userId])).rows[0];
     if (!user) fail(400, "That user is not in this institution.");
+    if (user.status !== "ACTIVE") fail(400, `${user.full_name}'s account is inactive.`);
+    // Questions go only to people allowed to answer them.
+    const permissions = await permissionsOfUser(institutionId, userId);
+    if (!permissions?.includes("voice-ai.answer_questions")) {
+      fail(400, `${user.full_name} cannot answer forwarded questions yet. Give their role, or them, the "Receive forwarded questions" permission of the Voice & Message Assistant first.`);
+    }
   }
+  const categoryIds = [...new Set((Array.isArray(body?.categoryIds) ? body.categoryIds : []).map((item: unknown) => String(item)))] as string[];
+  if (categoryIds.length) {
+    const found = (await postgresService.query("SELECT COUNT(*)::int AS n FROM ai_categories WHERE institution_id = $1 AND id = ANY($2)", [institutionId, categoryIds])).rows[0].n;
+    if (found !== categoryIds.length) fail(400, "Pick categories of this institution.");
+  }
+  const rawCapacity = body?.capacity;
+  const capacity = rawCapacity === undefined || rawCapacity === null || rawCapacity === "" ? null : Number(rawCapacity);
+  if (capacity !== null && (!Number.isInteger(capacity) || capacity < 1 || capacity > 1000)) fail(400, "Capacity must be a whole number from 1 to 1000, or empty for no limit.");
   return {
     name: text(body?.name, "Name", 150, true),
     title: text(body?.title, "Title", 150),
@@ -140,6 +173,8 @@ const contactInput = async (institutionId: string, body: any) => {
     email,
     userId,
     topics: [...new Set(topics)] as string[],
+    categoryIds,
+    capacity,
     channels: [...new Set(channels)] as string[],
     isDefault: body?.isDefault === true,
     isActive: body?.isActive !== false,
@@ -147,9 +182,17 @@ const contactInput = async (institutionId: string, body: any) => {
 };
 
 export const contactsService = {
+  // Each person with their open load, whether leave covers today, and why they cannot be given questions, if so.
   async list(institutionId: string) {
-    const { rows } = await postgresService.query("SELECT * FROM ai_contacts WHERE institution_id = $1 ORDER BY is_default DESC, name", [institutionId]);
-    return rows.map(contactFromRow);
+    const rows = await candidatesOf(postgresService, institutionId, null);
+    const roles = new Map<string, string>((await postgresService.query("SELECT id, role FROM erp_users WHERE institution_id = $1 AND id = ANY($2)",
+      [institutionId, rows.map((row) => row.user_id).filter(Boolean)])).rows.map((row: any) => [row.id, row.role]));
+    const cache = new Map<string, string[] | null>();
+    const list = [];
+    for (const row of rows.sort((a, b) => Number(b.is_default) - Number(a.is_default) || a.name.localeCompare(b.name))) {
+      list.push(contactFromRow({ ...row, user_role: row.user_id ? roles.get(row.user_id) || "" : "", problem: await eligibility(institutionId, row, cache) }));
+    }
+    return list;
   },
 
   async save(actor: Actor, id: string | null, body: any) {
@@ -163,17 +206,49 @@ export const contactsService = {
       // Only one fallback person per institution.
       if (data.isDefault) await tx.query("UPDATE ai_contacts SET is_default = FALSE WHERE institution_id = $1 AND id <> $2", [actor.institutionId, contactId]);
       await tx.query(
-        `INSERT INTO ai_contacts (id, institution_id, name, title, phone, email, user_id, topics, channels, is_default, is_active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        `INSERT INTO ai_contacts (id, institution_id, name, title, phone, email, user_id, topics, channels, is_default, is_active, category_ids, capacity)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          ON CONFLICT (id) DO UPDATE SET name = $3, title = $4, phone = $5, email = $6, user_id = $7, topics = $8, channels = $9,
-           is_default = $10, is_active = $11, updated_at = NOW()`,
-        [contactId, actor.institutionId, data.name, data.title, data.phone, data.email, data.userId, data.topics, data.channels, data.isDefault, data.isActive]
+           is_default = $10, is_active = $11, category_ids = $12, capacity = $13, updated_at = NOW()`,
+        [contactId, actor.institutionId, data.name, data.title, data.phone, data.email, data.userId, data.topics, data.channels, data.isDefault, data.isActive,
+          data.categoryIds, data.capacity]
       );
       await audit(tx, actor, id ? "assistant.contact.update" : "assistant.contact.create", "ai_contact", contactId,
         `${id ? "Edited" : "Added"} responsible person ${data.name} (${data.channels.join(", ")}; topics: ${data.topics.join(", ") || "none"}).`);
     });
-    const { rows } = await postgresService.query("SELECT * FROM ai_contacts WHERE id = $1", [contactId]);
-    return contactFromRow(rows[0]);
+    return (await this.list(actor.institutionId)).find((item) => item.id === contactId);
+  },
+
+  // Adds users picked from their roles as responsible persons who answer in the panel.
+  async addUsers(actor: Actor, body: any) {
+    const userIds = [...new Set((Array.isArray(body?.userIds) ? body.userIds : []).map((item: unknown) => String(item)))] as string[];
+    if (userIds.length === 0) fail(400, "Pick at least one user.");
+    if (userIds.length > 100) fail(400, "Pick at most 100 users at a time.");
+    const existing = new Set((await postgresService.query("SELECT user_id FROM ai_contacts WHERE institution_id = $1 AND user_id = ANY($2)", [actor.institutionId, userIds]))
+      .rows.map((row: any) => row.user_id));
+    const added: string[] = [];
+    const skipped: { userId: string; name: string; reason: string }[] = [];
+    for (const userId of userIds) {
+      const user = (await postgresService.query("SELECT full_name, email, phone FROM erp_users WHERE institution_id = $1 AND id = $2", [actor.institutionId, userId])).rows[0];
+      if (!user) {
+        skipped.push({ userId, name: "", reason: "That user is not in this institution." });
+        continue;
+      }
+      if (existing.has(userId)) {
+        skipped.push({ userId, name: user.full_name, reason: "Already a responsible person; edit them instead." });
+        continue;
+      }
+      try {
+        const saved = await this.save(actor, null, {
+          name: user.full_name, email: user.email || "", phone: user.phone || "", userId, channels: ["PANEL"],
+          categoryIds: body?.categoryIds, capacity: body?.capacity, topics: body?.topics,
+        });
+        if (saved) added.push(saved.id);
+      } catch (err: any) {
+        skipped.push({ userId, name: user.full_name, reason: err.message });
+      }
+    }
+    return { added: added.length, skipped };
   },
 
   async remove(actor: Actor, id: string) {
@@ -187,33 +262,16 @@ export const contactsService = {
   },
 };
 
-// The person whose topics best match the question, else the fallback person, else nobody.
-export const responsibleFor = async (db: PoolClient, institutionId: string, question: string) => {
-  const contacts = (await db.query("SELECT * FROM ai_contacts WHERE institution_id = $1 AND is_active = TRUE", [institutionId])).rows;
-  const asked = new Set(termsOf(question));
-  let best: any = null;
-  let bestScore = 0;
-  for (const contact of contacts) {
-    let score = 0;
-    for (const topic of contact.topics || []) {
-      const words = termsOf(topic);
-      if (words.length && words.every((word) => asked.has(word))) score += words.length;
-    }
-    if (score > bestScore) {
-      best = contact;
-      bestScore = score;
-    }
-  }
-  return best || contacts.find((contact: any) => contact.is_default) || null;
-};
-
 // ---- Escalations ----------------------------------------------------------------------
 
 const ESCALATION_SELECT = `SELECT e.*, q.question, q.asker_name, q.asker_role, q.language, q.created_at AS asked_at,
     c.name AS current_contact_name, c.title AS contact_title, c.phone AS contact_phone, c.email AS contact_email, c.channels AS contact_channels,
-    c.user_id AS contact_user_id, r.id AS review_id, r.status AS review_status
+    c.user_id AS contact_user_id, r.id AS review_id, r.status AS review_status, k.name AS category_name,
+    a.assigned_at AS assignment_assigned_at, a.started_at AS assignment_started_at, a.ended_at AS assignment_ended_at, a.method AS assignment_method,
+    (SELECT v.comment FROM ai_answer_versions v WHERE v.escalation_id = e.id AND v.decision = 'CORRECTION' ORDER BY v.version DESC LIMIT 1) AS correction_comment
   FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id
-  LEFT JOIN ai_contacts c ON c.id = e.contact_id LEFT JOIN ai_reviews r ON r.escalation_id = e.id`;
+  LEFT JOIN ai_contacts c ON c.id = e.contact_id LEFT JOIN ai_reviews r ON r.escalation_id = e.id
+  LEFT JOIN ai_categories k ON k.id = e.category_id LEFT JOIN ai_assignments a ON a.id = e.assignment_id`;
 
 const escalationFromRow = (row: any) => ({
   id: row.id,
@@ -239,23 +297,53 @@ const escalationFromRow = (row: any) => ({
   closedNote: row.closed_note,
   reviewId: row.review_id,
   reviewStatus: row.review_status,
+  stage: stageOf(row),
+  categoryId: row.category_id,
+  categoryName: row.category_name || "",
+  assigneeUserId: row.contact_user_id || null,
+  assignedAt: toIso(row.assignment_assigned_at || null),
+  startedAt: row.assignment_ended_at ? null : toIso(row.assignment_started_at || null),
+  assignmentMethod: row.assignment_method || "",
+  dueAt: toIso(row.due_at || null),
+  overdue: Boolean(row.due_at && OPEN_STATUSES.includes(row.status) && new Date(row.due_at).getTime() < Date.now()),
+  correctionRound: Number(row.correction_round || 0),
+  correctionComment: row.correction_comment || "",
+  source: row.source || "UNANSWERED",
+  contextNote: row.context_note || "",
   createdAt: toIso(row.created_at),
   updatedAt: toIso(row.updated_at),
 });
 
-// Creates the escalation in the asker's transaction. Delivery happens after commit.
-export const createEscalation = async (tx: PoolClient, institutionId: string, questionId: string, question: string) => {
-  const contact = await responsibleFor(tx, institutionId, question);
+const NOBODY = "No responsible person can take this question now: nobody is set up for it, or everyone who can is on leave, at their limit or without permission. "
+  + "It is given to someone automatically as soon as a person is available; an admin can also answer or assign it.";
+
+// Creates the escalation in the asker's transaction and gives it to the least-loaded eligible
+// person of its category. Delivery happens after commit.
+export const createEscalation = async (tx: PoolClient, institutionId: string, questionId: string, question: string,
+  options: { source?: "UNANSWERED" | "VERIFICATION"; contextNote?: string; byUserId?: string | null; byName?: string } = {}) => {
+  const category = await categoryOf(tx, institutionId, question);
+  const contact = await chooseResponsible(tx, institutionId, { categoryId: category?.id || null, question });
   const id = newId();
   const nonce = randomBytes(16).toString("hex");
   const token = tokenFor(id, nonce);
   await tx.query(
-    `INSERT INTO ai_escalations (id, institution_id, question_id, contact_id, contact_name, status, reply_nonce, reply_token_hash, token_expires_at,
-       last_error, next_attempt_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + ($9 || ' days')::interval, $10, $11)`,
-    [id, institutionId, questionId, contact?.id || null, contact?.name || "", contact ? "SENDING" : "WAITING_ADMIN", nonce, hashOf(token), String(LINK_DAYS),
-      contact ? "" : "No responsible person is set up for this topic. An admin needs to answer it.", contact ? new Date() : null]
+    `INSERT INTO ai_escalations (id, institution_id, question_id, status, reply_nonce, reply_token_hash, token_expires_at, last_error, next_attempt_at,
+       category_id, source, context_note)
+     VALUES ($1, $2, $3, $4, $5, $6, NOW() + ($7 || ' days')::interval, $8, $9, $10, $11, $12)`,
+    [id, institutionId, questionId, contact ? "SENDING" : "WAITING_ADMIN", nonce, hashOf(token), String(LINK_DAYS), contact ? "" : NOBODY,
+      contact ? new Date() : null, category?.id || null, options.source || "UNANSWERED", (options.contextNote || "").slice(0, 1000)]
   );
+  await addEvent(tx, {
+    escalationId: id, questionId, institutionId, action: options.source === "VERIFICATION" ? "MARKED_INCORRECT" : "QUESTION_RECEIVED",
+    actorUserId: options.byUserId, actorName: options.byName || "Assistant", comment: [category ? `Category: ${category.name}` : "", options.contextNote || ""].filter(Boolean).join(". "),
+    stage: "UNASSIGNED",
+  });
+  if (contact) {
+    await assign(tx, { id, institution_id: institutionId, question_id: questionId, category_id: category?.id || null }, contact,
+      { method: "AUTO", byName: "System (least workload)", reason: `${contact.open_count} open question${contact.open_count === 1 ? "" : "s"} before this one` });
+  } else {
+    await addEvent(tx, { escalationId: id, questionId, institutionId, action: "WAITING_FOR_ASSIGNMENT", actorName: "System", comment: NOBODY, stage: "UNASSIGNED" });
+  }
   return { id, hasContact: Boolean(contact) };
 };
 
@@ -266,7 +354,8 @@ const institutionName = async (institutionId: string) =>
 // is not configured is recorded as such; a failure is retried with a growing wait.
 export const deliverEscalation = async (escalationId: string) => {
   const row = (await postgresService.query(
-    `SELECT e.*, q.question, q.asker_name, q.created_at AS asked_at, c.name AS person, c.phone, c.email, c.user_id, c.channels
+    `SELECT e.*, q.question, q.asker_name, q.created_at AS asked_at, c.name AS person, c.phone, c.email, c.user_id, c.channels,
+       (SELECT v.comment FROM ai_answer_versions v WHERE v.escalation_id = e.id AND v.decision = 'CORRECTION' ORDER BY v.version DESC LIMIT 1) AS correction_comment
      FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id LEFT JOIN ai_contacts c ON c.id = e.contact_id
      WHERE e.id = $1`, [escalationId])).rows[0];
   if (!row || !["SENDING", "FAILED"].includes(row.status)) return;
@@ -279,7 +368,8 @@ export const deliverEscalation = async (escalationId: string) => {
   const channels: string[] = row.channels || [];
   const statuses: Record<string, string> = { SMS: row.sms_status, EMAIL: row.email_status, CALL: row.call_status };
   const errors: string[] = [];
-  const message = `${brand}: a question needs your answer. "${row.question.slice(0, 200)}" Answer here: ${link}`;
+  const correction = Number(row.correction_round) > 0 ? `Your answer was returned for correction: "${String(row.correction_comment || "").slice(0, 200)}". ` : "";
+  const message = `${brand}: ${correction ? correction : "a question needs your answer. "}"${row.question.slice(0, 200)}" Answer here: ${link}`;
 
   const attempt = async (channel: "SMS" | "EMAIL" | "CALL", send: () => Promise<void>, configured: boolean, address: string) => {
     if (!channels.includes(channel)) return void (statuses[channel] = "NOT_USED");
@@ -298,7 +388,7 @@ export const deliverEscalation = async (escalationId: string) => {
   await attempt("SMS", () => postToProvider(smsProvider() as Provider, { channel: "SMS", to: row.phone, text: message, reference: row.id }), Boolean(smsProvider()), row.phone);
   await attempt("EMAIL", async () => {
     const subject = `Question for you from ${brand}'s assistant`;
-    const textBody = `${row.person},\n\nSomeone asked the ${brand} assistant a question it could not answer:\n\n"${row.question}"\n\nPlease answer it here (the link works for ${LINK_DAYS} days): ${link}\n\nYour answer is reviewed by an admin before the assistant uses it.`;
+    const textBody = `${row.person},\n\n${correction ? `${correction}\n\n` : ""}Someone asked the ${brand} assistant a question it could not answer:\n\n"${row.question}"\n\nPlease answer it here (the link works for ${LINK_DAYS} days): ${link}\n\nYour answer is reviewed by an admin before the assistant uses it.`;
     const html = renderEmailHtml({ brand, title: "A question needs your answer", body: `${row.person}, someone asked the assistant a question it could not answer. Your answer is reviewed by an admin before the assistant uses it.`,
       rows: [["Question", row.question.slice(0, 300)], ["Asked by", row.asker_name || "A user"]], actionUrl: link, actionLabel: "Answer the question" });
     if (isSmtpConfigured()) await sendSmtpMail({ brand, to: row.email, subject, text: textBody, html });
@@ -335,21 +425,39 @@ export const retryDueEscalations = async () => {
   return rows.length;
 };
 
-// The answer of the responsible person becomes a review for an admin. Never knowledge yet.
-const recordAnswer = async (tx: PoolClient, escalation: any, answer: string, answeredBy: string, via: "LINK" | "PANEL") => {
-  if (["ANSWERED", "CLOSED"].includes(escalation.status)) fail(409, "This question has already been answered or closed.");
+// The answer of the responsible person becomes a new version and a review for an admin.
+// Never knowledge yet. Earlier versions stay as they were.
+const recordAnswer = async (tx: PoolClient, escalation: any, answer: string, answeredBy: string, via: "LINK" | "PANEL", userId: string | null = null) => {
+  if (!OPEN_STATUSES.includes(escalation.status)) fail(409, "This question has already been answered or closed.");
+  const version = await addVersion(tx, escalation, { answer, userId, name: answeredBy, via });
+  await tx.query(
+    `UPDATE ai_assignments SET started_at = COALESCE(started_at, clock_timestamp()), submitted_at = clock_timestamp(), ended_at = clock_timestamp(),
+       end_reason = 'SUBMITTED' WHERE escalation_id = $1 AND ended_at IS NULL`, [escalation.id]);
   await tx.query(
     `UPDATE ai_escalations SET status = 'ANSWERED', answer = $2, answered_by = $3, answered_via = $4, answered_at = NOW(), next_attempt_at = NULL,
        reply_token_hash = NULL, updated_at = NOW() WHERE id = $1`,
     [escalation.id, answer, answeredBy, via]
   );
-  const reviewId = newId();
-  await tx.query(
-    `INSERT INTO ai_reviews (id, institution_id, question_id, escalation_id, question, received_answer, answered_by, final_answer)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $6)`,
-    [reviewId, escalation.institution_id, escalation.question_id, escalation.id, escalation.question, answer, answeredBy]
-  );
-  return reviewId;
+  // A corrected answer goes back into the same review.
+  const existing = (await tx.query("SELECT id FROM ai_reviews WHERE escalation_id = $1 FOR UPDATE", [escalation.id])).rows[0];
+  let reviewId = existing?.id;
+  if (existing) {
+    await tx.query(
+      `UPDATE ai_reviews SET status = 'PENDING', received_answer = $2, answered_by = $3, final_answer = $2, ai_draft = '', reviewed_by = '',
+         reviewed_at = NULL, review_note = '' WHERE id = $1`, [reviewId, answer, answeredBy]);
+  } else {
+    reviewId = newId();
+    await tx.query(
+      `INSERT INTO ai_reviews (id, institution_id, question_id, escalation_id, question, received_answer, answered_by, final_answer)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $6)`,
+      [reviewId, escalation.institution_id, escalation.question_id, escalation.id, escalation.question, answer, answeredBy]
+    );
+  }
+  await addEvent(tx, {
+    escalationId: escalation.id, questionId: escalation.question_id, institutionId: escalation.institution_id, action: "ANSWER_SUBMITTED",
+    actorUserId: userId, actorName: answeredBy, version, comment: via === "LINK" ? "Through the private answer link" : "", stage: "SUBMITTED",
+  });
+  return reviewId as string;
 };
 
 // After the answer is saved, the AI Backend may suggest a cleaner wording for the admin.
@@ -357,7 +465,9 @@ const addDraft = async (reviewId: string, question: string, answer: string) => {
   try {
     const status = await assistantEngine.status();
     if (!status.llm) return;
-    const draft = await assistantEngine.draft({ question, received_answer: answer, language: languageOf(question) });
+    const institutionId = (await postgresService.query("SELECT institution_id FROM ai_reviews WHERE id = $1", [reviewId])).rows[0]?.institution_id;
+    const draft = await withUsage({ institutionId, userId: null, role: "" }, () =>
+      assistantEngine.draft({ question, received_answer: answer, language: languageOf(question) }));
     if (draft) await postgresService.query("UPDATE ai_reviews SET ai_draft = $2 WHERE id = $1 AND status = 'PENDING'", [reviewId, draft.slice(0, 8000)]);
   } catch (err: any) {
     console.warn("[Assistant] Draft suggestion failed:", err.message);
@@ -370,14 +480,80 @@ const answerText = (value: unknown) => {
   return answer;
 };
 
+// A new private link for the person it now goes to, and delivery from the start.
+const sendAgainSql = `UPDATE ai_escalations SET status = 'SENDING', sms_status = 'NOT_USED', email_status = 'NOT_USED', call_status = 'NOT_USED', attempts = 0,
+  next_attempt_at = NOW(), last_error = '', reply_token_hash = $2, token_expires_at = NOW() + ($3 || ' days')::interval, reply_nonce = $4, updated_at = NOW()
+  WHERE id = $1`;
+const freshLink = (id: string) => {
+  const nonce = randomBytes(16).toString("hex");
+  return [id, hashOf(tokenFor(id, nonce)), String(LINK_DAYS), nonce];
+};
+// After a question changes hands: the old link stops working and delivery starts again.
+export const restartDelivery = (tx: PoolClient, id: string) => tx.query(sendAgainSql, freshLink(id));
+
+// Gives a question back to a person: after a reviewer asks for a correction. The new
+// assignment and link are made here; the caller delivers after commit.
+export const returnForCorrection = async (tx: PoolClient, actor: Actor, actorName: string, escalation: any, comment: string, contactId: string | null) => {
+  const everyone = await candidatesOf(tx, actor.institutionId, escalation.category_id);
+  let contact = contactId ? everyone.find((item) => item.id === contactId) : everyone.find((item) => item.id === escalation.contact_id);
+  if (contactId && !contact) fail(400, "Pick a responsible person of this institution.");
+  if (contact) {
+    const problem = await eligibility(actor.institutionId, contact);
+    if (problem && contactId) fail(400, problem);
+    if (problem) contact = undefined;
+  }
+  // The person who answered cannot take it back (left, on leave): the next eligible person does.
+  if (!contact) contact = (await chooseResponsible(tx, actor.institutionId, { categoryId: escalation.category_id, question: escalation.question })) || undefined;
+  await tx.query("UPDATE ai_escalations SET correction_round = correction_round + 1 WHERE id = $1", [escalation.id]);
+  if (contact) {
+    await assign(tx, escalation, contact, { method: "CORRECTION", byUserId: actor.userId, byName: actorName, reason: comment, endReason: "CORRECTION" });
+    await tx.query(sendAgainSql, freshLink(escalation.id));
+  } else {
+    await tx.query("UPDATE ai_escalations SET status = 'WAITING_ADMIN', contact_id = NULL, contact_name = '', last_error = $2, updated_at = NOW() WHERE id = $1",
+      [escalation.id, NOBODY]);
+    await addEvent(tx, { escalationId: escalation.id, questionId: escalation.question_id, institutionId: escalation.institution_id,
+      action: "WAITING_FOR_ASSIGNMENT", actorName: "System", comment: NOBODY, stage: "UNASSIGNED" });
+  }
+  return Boolean(contact);
+};
+
+// Questions waiting for someone get a person as soon as one is available (leave over, load
+// down, permission given). Run by the scheduler.
+export const assignWaiting = async () => {
+  const { rows } = await postgresService.query(
+    "SELECT id FROM ai_escalations WHERE status = 'WAITING_ADMIN' AND contact_id IS NULL ORDER BY created_at LIMIT 20");
+  let assigned = 0;
+  for (const { id } of rows) {
+    let given = false;
+    await inTx(async (tx) => {
+      const escalation = (await tx.query(
+        `SELECT e.*, q.question FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id
+         WHERE e.id = $1 AND e.status = 'WAITING_ADMIN' AND e.contact_id IS NULL FOR UPDATE OF e`, [id])).rows[0];
+      if (!escalation) return;
+      const contact = await chooseResponsible(tx, escalation.institution_id, { categoryId: escalation.category_id, question: escalation.question });
+      if (!contact) return;
+      await assign(tx, escalation, contact, { method: "AUTO", byName: "System (least workload)", reason: "A responsible person became available" });
+      await tx.query(sendAgainSql, freshLink(id));
+      given = true;
+    });
+    if (given) {
+      assigned += 1;
+      await deliverEscalation(id).catch((err) => console.error("[Assistant] Delivery failed:", err.message));
+    }
+  }
+  return assigned;
+};
+
 export const escalationsService = {
-  async list(institutionId: string, filters: { status?: string } = {}) {
+  async list(institutionId: string, filters: { status?: string; stage?: string; categoryId?: string; userId?: string } = {}) {
     const status = filters.status && filters.status !== "ALL" ? filters.status : null;
     const { rows } = await postgresService.query(
-      `${ESCALATION_SELECT} WHERE e.institution_id = $1 AND ($2::text IS NULL OR e.status = $2) ORDER BY e.created_at DESC LIMIT 300`,
-      [institutionId, status]
+      `${ESCALATION_SELECT} WHERE e.institution_id = $1 AND ($2::text IS NULL OR e.status = $2) AND ($3::text IS NULL OR e.category_id = $3)
+         AND ($4::text IS NULL OR c.user_id = $4) ORDER BY e.created_at DESC LIMIT 500`,
+      [institutionId, status, filters.categoryId || null, filters.userId || null]
     );
-    return rows.map(escalationFromRow);
+    const list = rows.map(escalationFromRow);
+    return filters.stage ? list.filter((item: { stage: string }) => item.stage === filters.stage) : list;
   },
 
   async get(institutionId: string, id: string) {
@@ -386,14 +562,101 @@ export const escalationsService = {
     return escalationFromRow(rows[0]);
   },
 
-  // Questions forwarded to the signed-in user, for answering inside the panel.
+  // Questions now with the signed-in user: to answer, or answered and still editable before review.
   async assignedTo(institutionId: string, userId: string) {
     const { rows } = await postgresService.query(
-      `${ESCALATION_SELECT} WHERE e.institution_id = $1 AND c.user_id = $2 AND e.status IN ('SENDING', 'SENT', 'FAILED', 'WAITING_ADMIN')
-       ORDER BY e.created_at DESC LIMIT 100`,
+      `${ESCALATION_SELECT} WHERE e.institution_id = $1 AND c.user_id = $2
+         AND (e.status IN ('SENDING', 'SENT', 'FAILED', 'WAITING_ADMIN') OR (e.status = 'ANSWERED' AND r.status = 'PENDING'))
+       ORDER BY e.due_at NULLS LAST, e.created_at DESC LIMIT 200`,
       [institutionId, userId]
     );
     return rows.map(escalationFromRow);
+  },
+
+  // One question for the person it is (or was) assigned to, with every answer version and comment.
+  async assignedDetail(actor: Actor, id: string) {
+    const { rows } = await postgresService.query(`${ESCALATION_SELECT} WHERE e.institution_id = $1 AND e.id = $2`, [actor.institutionId, id]);
+    const row = rows[0];
+    const involved = row && (row.contact_user_id === actor.userId
+      || (await postgresService.query("SELECT 1 FROM ai_assignments WHERE escalation_id = $1 AND user_id = $2 LIMIT 1", [id, actor.userId])).rows[0]);
+    if (!involved) fail(404, "This question is not assigned to you.");
+    return { ...escalationFromRow(row), versions: await versionsOf(postgresService, id) };
+  },
+
+  // The assignee opens the question and starts working: the clock for "in progress" starts.
+  async start(actor: Actor, id: string) {
+    await inTx(async (tx) => {
+      const row = (await tx.query(
+        `SELECT e.*, c.user_id AS contact_user_id, a.started_at, a.ended_at AS assignment_ended_at FROM ai_escalations e
+         LEFT JOIN ai_contacts c ON c.id = e.contact_id LEFT JOIN ai_assignments a ON a.id = e.assignment_id
+         WHERE e.institution_id = $1 AND e.id = $2 FOR UPDATE OF e`, [actor.institutionId, id])).rows[0];
+      if (!row || row.contact_user_id !== actor.userId) fail(404, "This question is not assigned to you.");
+      if (!OPEN_STATUSES.includes(row.status)) fail(409, "This question is not waiting for your answer.");
+      if (row.started_at && !row.assignment_ended_at) return;
+      await tx.query("UPDATE ai_assignments SET started_at = clock_timestamp() WHERE id = $1 AND started_at IS NULL", [row.assignment_id]);
+      await addEvent(tx, { escalationId: id, questionId: row.question_id, institutionId: row.institution_id, action: "WORK_STARTED",
+        actorUserId: actor.userId, actorName: await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email, stage: "IN_PROGRESS" });
+    });
+    return this.assignedDetail(actor, id);
+  },
+
+  // The person who answered changes their answer before it is reviewed: a new version.
+  async editAnswer(actor: Actor, id: string, body: any) {
+    const answer = answerText(body?.answer);
+    let reviewId = "";
+    let question = "";
+    await inTx(async (tx) => {
+      const row = (await tx.query(
+        `SELECT e.*, q.question, r.id AS review_id, r.status AS review_status FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id
+         LEFT JOIN ai_reviews r ON r.escalation_id = e.id WHERE e.institution_id = $1 AND e.id = $2 FOR UPDATE OF e`, [actor.institutionId, id])).rows[0];
+      if (!row) fail(404, "Forwarded question not found.");
+      const latest = (await tx.query("SELECT * FROM ai_answer_versions WHERE escalation_id = $1 ORDER BY version DESC LIMIT 1", [id])).rows[0];
+      if (!latest || latest.submitted_by_user !== actor.userId) fail(403, "Only the person who submitted the answer can edit it.");
+      if (row.status !== "ANSWERED" || row.review_status !== "PENDING") fail(409, "This answer has already been reviewed; it can no longer be edited.");
+      const name = await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
+      const version = await addVersion(tx, row, { answer, userId: actor.userId, name, via: "PANEL" });
+      await tx.query("UPDATE ai_escalations SET answer = $2, answered_at = NOW(), updated_at = NOW() WHERE id = $1", [id, answer]);
+      await tx.query("UPDATE ai_reviews SET received_answer = $2, final_answer = $2, ai_draft = '' WHERE id = $1", [row.review_id, answer]);
+      await addEvent(tx, { escalationId: id, questionId: row.question_id, institutionId: row.institution_id, action: "ANSWER_EDITED",
+        actorUserId: actor.userId, actorName: name, version, stage: "SUBMITTED" });
+      await audit(tx, actor, "assistant.escalation.edit_answer", "ai_escalation", id, `Edited a submitted answer (version ${version}).`);
+      reviewId = row.review_id;
+      question = row.question;
+    });
+    await addDraft(reviewId, question, answer);
+    return this.assignedDetail(actor, id);
+  },
+
+  // An authorised person gives the question to someone else: a chosen person, or the
+  // least-loaded eligible one other than the current person.
+  async reassign(actor: Actor, id: string, body: any) {
+    const reason = text(body?.reason, "Reason", 500);
+    await inTx(async (tx) => {
+      const escalation = (await tx.query(
+        `SELECT e.*, q.question FROM ai_escalations e JOIN ai_questions q ON q.id = e.question_id WHERE e.institution_id = $1 AND e.id = $2 FOR UPDATE OF e`,
+        [actor.institutionId, id])).rows[0];
+      if (!escalation) fail(404, "Forwarded question not found.");
+      if (!OPEN_STATUSES.includes(escalation.status)) fail(409, "This question has already been answered or closed.");
+      let contact: any = null;
+      if (body?.auto === true) {
+        contact = await chooseResponsible(tx, actor.institutionId, { categoryId: escalation.category_id, question: escalation.question,
+          exclude: escalation.contact_id ? [escalation.contact_id] : [] });
+        if (!contact) fail(409, "Nobody else can take this question now (leave, workload limit or permission).");
+      } else {
+        const contactId = text(body?.contactId, "Responsible person", 64) || escalation.contact_id;
+        if (!contactId) fail(400, "Pick a responsible person to send this question to.");
+        contact = (await candidatesOf(tx, actor.institutionId, escalation.category_id)).find((item) => item.id === contactId);
+        if (!contact) fail(400, "Pick an active responsible person.");
+        const problem = await eligibility(actor.institutionId, contact);
+        if (problem) fail(400, problem);
+      }
+      const name = await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
+      await assign(tx, escalation, contact, { method: "MANUAL", byUserId: actor.userId, byName: name, reason: reason || (contact.id === escalation.contact_id ? "Sent again" : "") });
+      await tx.query(sendAgainSql, freshLink(id));
+      await audit(tx, actor, "assistant.escalation.reassign", "ai_escalation", id, `Gave the question to ${contact.name}.${reason ? ` ${reason}` : ""}`);
+    });
+    await deliverEscalation(id);
+    return this.get(actor.institutionId, id);
   },
 
   // An admin, or the person it was forwarded to, records the answer (for example one given by phone).
@@ -409,40 +672,18 @@ export const escalationsService = {
       )).rows[0];
       if (!escalation) fail(404, "Forwarded question not found.");
       if (!canManage && escalation.contact_user_id !== actor.userId) fail(403, "This question was not forwarded to you.");
-      const answeredBy = text(body?.answeredBy, "Answered by", 150) || actor.email;
+      const answeredBy = text(body?.answeredBy, "Answered by", 150) || await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email;
       question = escalation.question;
-      reviewId = await recordAnswer(tx, escalation, answer, answeredBy, "PANEL");
+      reviewId = await recordAnswer(tx, escalation, answer, answeredBy, "PANEL", actor.userId);
       await audit(tx, actor, "assistant.escalation.answer", "ai_escalation", id, `Recorded an answer from ${answeredBy} for review.`);
     });
     await addDraft(reviewId, question, answer);
     return this.get(actor.institutionId, id);
   },
 
+  // Send again to the same person, or to another: both are assignments on the timeline.
   async resend(actor: Actor, id: string, body: any) {
-    await inTx(async (tx) => {
-      const escalation = (await tx.query("SELECT * FROM ai_escalations WHERE institution_id = $1 AND id = $2 FOR UPDATE", [actor.institutionId, id])).rows[0];
-      if (!escalation) fail(404, "Forwarded question not found.");
-      if (["ANSWERED", "CLOSED"].includes(escalation.status)) fail(409, "This question has already been answered or closed.");
-      let contactId = escalation.contact_id;
-      let contactName = escalation.contact_name;
-      if (body?.contactId) {
-        const contact = (await tx.query("SELECT id, name FROM ai_contacts WHERE institution_id = $1 AND id = $2 AND is_active = TRUE", [actor.institutionId, body.contactId])).rows[0];
-        if (!contact) fail(400, "Pick an active responsible person.");
-        contactId = contact.id;
-        contactName = contact.name;
-      }
-      if (!contactId) fail(400, "Pick a responsible person to send this question to.");
-      const nonce = randomBytes(16).toString("hex");
-      await tx.query(
-        `UPDATE ai_escalations SET contact_id = $2, contact_name = $3, status = 'SENDING', sms_status = 'NOT_USED', email_status = 'NOT_USED',
-           call_status = 'NOT_USED', attempts = 0, next_attempt_at = NOW(), last_error = '', reply_token_hash = $4,
-           token_expires_at = NOW() + ($5 || ' days')::interval, reply_nonce = $6, updated_at = NOW() WHERE id = $1`,
-        [id, contactId, contactName, hashOf(tokenFor(id, nonce)), String(LINK_DAYS), nonce]
-      );
-      await audit(tx, actor, "assistant.escalation.resend", "ai_escalation", id, `Sent the question to ${contactName} again.`);
-    });
-    await deliverEscalation(id);
-    return this.get(actor.institutionId, id);
+    return this.reassign(actor, id, { contactId: body?.contactId, reason: body?.reason });
   },
 
   async close(actor: Actor, id: string, body: any) {
@@ -455,6 +696,10 @@ export const escalationsService = {
         "UPDATE ai_escalations SET status = 'CLOSED', closed_note = $2, next_attempt_at = NULL, reply_token_hash = NULL, updated_at = NOW() WHERE id = $1",
         [id, note]
       );
+      await tx.query("UPDATE ai_assignments SET ended_at = clock_timestamp(), end_reason = 'CLOSED' WHERE escalation_id = $1 AND ended_at IS NULL", [id]);
+      const row = (await tx.query("SELECT question_id, institution_id FROM ai_escalations WHERE id = $1", [id])).rows[0];
+      await addEvent(tx, { escalationId: id, questionId: row.question_id, institutionId: row.institution_id, action: "CLOSED",
+        actorUserId: actor.userId, actorName: await nameOfUser(tx, actor.institutionId, actor.userId) || actor.email, comment: note, stage: "CLOSED" });
       await audit(tx, actor, "assistant.escalation.close", "ai_escalation", id, `Closed without an answer. ${note}`);
     });
     return this.get(actor.institutionId, id);
@@ -478,7 +723,10 @@ const byToken = async (db: PoolClient | typeof postgresService, token: string, l
 export const publicReplyService = {
   async view(token: string) {
     const row = await byToken(postgresService, token);
-    return { institution: row.institution, question: row.question, askedAt: toIso(row.asked_at), contactName: row.contact_name, status: row.status };
+    const versions = await versionsOf(postgresService, row.id);
+    const returned = [...versions].reverse().find((item) => item.decision === "CORRECTION");
+    return { institution: row.institution, question: row.question, askedAt: toIso(row.asked_at), contactName: row.contact_name, status: row.status,
+      correctionComment: returned?.comment || "", previousAnswer: returned?.answer || "" };
   },
 
   async answer(token: string, body: any) {
