@@ -6,6 +6,7 @@ import { useMe } from "@/lib/useMe";
 import { Stars } from "@/components/erp/BookEngagement";
 import { ReadersPanel } from "@/components/erp/LibraryViews";
 import { ErrorBanner, NoAccess, SystemShell, filterClass, friendlyError, linkButton, useData } from "@/components/erp/ui";
+import { showDateTime } from "@/lib/dates";
 
 // Ratings and reviews readers left on this library's titles, from any institution. The library can
 // hide a review with a reason (the reviewer sees it) and show it again.
@@ -49,7 +50,7 @@ export default function LibraryReviewsPage() {
                 <Stars value={review.rating} />
                 <span className="text-slate-700">{review.author ? `${review.author} · ` : ""}{review.authorLabel}</span>
                 {review.verified && <span className="rounded bg-green-50 px-1.5 py-0.5 text-xs font-medium text-green-800">{review.kind === "BOOK" ? "Borrowed it" : "Read it"}</span>}
-                <span className="text-xs text-slate-500">{new Date(review.updatedAt).toLocaleString("en-GB")}</span>
+                <span className="text-xs text-slate-500">{showDateTime(review.updatedAt)}</span>
                 <span className="ml-auto">
                   {review.status === "HIDDEN"
                     ? <button onClick={() => moderate(review, "VISIBLE")} className={linkButton}>Show again</button>

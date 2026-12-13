@@ -2,6 +2,8 @@
 
 import { useCallback, useState } from "react";
 import Link from "next/link";
+import { showDate } from "@/lib/dates";
+import { printSlip } from "@/lib/paper";
 import { financeApi } from "@/lib/operationsApi";
 import QuickForm, { label, todayLocal } from "@/components/erp/QuickForm";
 import { Detail, ViewModal, formatDateTime, friendlyError, money, secondaryButton, primaryButton, useData } from "@/components/erp/ui";
@@ -22,23 +24,14 @@ export function StateBadge({ state }) {
   return <span className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium ${STATE_STYLES[state] || "bg-slate-100 text-slate-700"}`}>{label(state)}</span>;
 }
 
-// Opens a print window with a receipt. Only text we put in, escaped, goes into the page.
-const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-
+// Prints a receipt on the institution's paper.
 export function printReceipt(payment) {
-  const win = window.open("", "_blank", "width=640,height=720");
-  if (!win) return;
   const rows = [
-    ["Receipt", payment.receiptNumber], ["Date", payment.paidOn], ["Student", `${payment.studentName} (${payment.studentNo})`],
+    ["Receipt", payment.receiptNumber], ["Date", showDate(payment.paidOn)], ["Student", `${payment.studentName} (${payment.studentNo})`],
     ["Invoice", `${payment.invoiceNumber} · ${payment.invoiceTitle}`], ["Method", label(payment.method)], ["Reference", payment.reference || "—"],
     ["Amount", money(payment.amount)], ["Received by", payment.recordedBy || "—"], ["Status", label(payment.status)],
   ];
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escape(payment.receiptNumber)}</title>
-    <style>body{font-family:Arial,sans-serif;padding:32px;color:#0f172a}h1{font-size:20px}td{padding:8px 4px;border-bottom:1px solid #e2e8f0}td:first-child{color:#64748b;width:40%}.void{color:#dc2626;font-weight:bold}</style></head>
-    <body><h1>Payment Receipt</h1>${payment.status === "REVERSED" ? '<p class="void">REVERSED — this receipt is void.</p>' : ""}
-    <table>${rows.map(([k, v]) => `<tr><td>${escape(k)}</td><td>${escape(v)}</td></tr>`).join("")}</table>
-    <script>window.onload=()=>window.print()</script></body></html>`);
-  win.document.close();
+  printSlip({ title: "Payment Receipt", name: payment.receiptNumber, rows, note: payment.status === "REVERSED" ? "REVERSED: this receipt is void." : "" });
 }
 
 // Anyone who works in Finance may ask for an action that needs approval first.

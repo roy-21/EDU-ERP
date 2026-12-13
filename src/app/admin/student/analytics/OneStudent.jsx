@@ -8,9 +8,10 @@ import { percent } from "@/components/erp/AnalyticsParts";
 import ColumnChart from "@/components/erp/ColumnChart";
 import { dayLabel } from "@/components/erp/ExamParts";
 import { DataTable, ErrorBanner, StatGrid, secondaryButton, useData } from "@/components/erp/ui";
+import { showDate, showMonth } from "@/lib/dates";
 
-const monthLabel = (value) => new Date(`${value}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", year: "2-digit", timeZone: "UTC" });
-const shortDay = (value) => new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const monthLabel = (value) => showMonth(value, { short: true });
+const shortDay = (value) => showDate(value, { noYear: true });
 const KIND = { QUIZ: "Quiz questions", RUBRIC: "Marked work", EXAM: "Exam" };
 const box = "min-w-0 rounded-xl border border-slate-200 bg-white p-5";
 

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { financeApi } from "@/lib/operationsApi";
 import { useMe } from "@/lib/useMe";
 import { DataTable, ErrorBanner, Field, NoAccess, SystemShell, filterClass, friendlyError, inputClass, linkButton, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+import { showDateTime } from "@/lib/dates";
 
 const PAY_STYLE = { Completed: "bg-green-100 text-green-800", Initiated: "bg-amber-100 text-amber-900", Review: "bg-red-100 text-red-800" };
 
@@ -95,7 +96,7 @@ export default function OnlineFeePaymentsPage() {
         <DataTable columns={["When", "Student", "Invoice", "Paid by", "Amount", "Status", "Receipt / bKash", ""]} isLoading={isLoading} hasRows={rows.length > 0} emptyMessage="No online payments yet." minWidth="min-w-[1000px]">
           {rows.map((p) => (
             <tr key={p.id} className="border-b border-slate-100 align-top">
-              <td className="px-4 py-3">{new Date(p.createdAt).toLocaleString("en-GB")}</td>
+              <td className="px-4 py-3">{showDateTime(p.createdAt)}</td>
               <td className="px-4 py-3">{p.studentName}<span className="block text-xs text-slate-500">{p.studentNo}</span></td>
               <td className="px-4 py-3">{p.invoiceTitle}<span className="block font-mono text-xs text-slate-500">{p.invoiceNumber}</span></td>
               <td className="px-4 py-3">{p.payerName || "—"}<span className="block text-xs text-slate-500">{p.payerRole ? p.payerRole.charAt(0) + p.payerRole.slice(1).toLowerCase() : ""}</span></td>

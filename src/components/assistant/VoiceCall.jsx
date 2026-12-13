@@ -144,7 +144,7 @@ export default function VoiceCall() {
       {!callId ? (
         <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-slate-600">Talk to the assistant in Bangla or English. It answers from the same approved knowledge and your own records, and speaks the answer back.</p>
-          <button onClick={start} disabled={!status} className="rounded-lg bg-green-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50">📞 Start voice call</button>
+          <button onClick={start} disabled={!status} className="rounded-lg bg-green-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50">📞 Start voice call</button>
         </div>
       ) : (
         <>

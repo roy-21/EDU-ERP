@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { money } from "./ui";
+import { showDate, showDateTime } from "@/lib/dates";
 
 // A reader's own library at a glance: books allocated and waiting to be collected (with the ticket
 // and the days left to collect), books they have (days left or days late, the fine so far, the
@@ -15,7 +16,7 @@ const daysTo = (value) => {
   const today = new Date(Date.now() + 6 * 3_600_000).toISOString().slice(0, 10);
   return Math.round((Date.parse(`${value}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
 };
-const day = (value) => (value ? new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
+const day = (value) => showDate(value);
 
 export function DaysBadge({ days, collect = false }) {
   if (days === null || days === undefined) return null;
@@ -183,7 +184,7 @@ export default function ReaderBoard({ loans, holds, lapsed = [], stats, maxLoans
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-sm">
             {payments.map((payment) => (
               <li key={payment.id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-                <span>{money(payment.amount)} · {new Date(payment.createdAt).toLocaleString("en-GB")} · <strong>{payment.status === "Completed" ? "Paid" : payment.status === "Review" ? "Being checked by the library" : payment.status}</strong>
+                <span>{money(payment.amount)} · {showDateTime(payment.createdAt)} · <strong>{payment.status === "Completed" ? "Paid" : payment.status === "Review" ? "Being checked by the library" : payment.status}</strong>
                   {payment.receiptNo && <span className="text-slate-500"> · {payment.receiptNo} · bKash {payment.trxId}</span>}</span>
                 {payment.status === "Completed" && onPaymentReceipt && <button onClick={() => onPaymentReceipt(payment)} className={small}>Receipt</button>}
               </li>

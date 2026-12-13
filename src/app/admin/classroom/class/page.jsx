@@ -478,10 +478,18 @@ function ClassPage() {
   );
 }
 
+// An address without a class goes to the list of classes.
+function ClassOrList() {
+  const id = useSearchParams().get("id");
+  const router = useRouter();
+  useEffect(() => { if (!id) router.replace("/admin/classroom"); }, [id, router]);
+  return id ? <ClassPage /> : null;
+}
+
 export default function ClassroomClassPage() {
   return (
     <Suspense fallback={null}>
-      <ClassPage />
+      <ClassOrList />
     </Suspense>
   );
 }

@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { research } from "@/lib/researchApi";
 import { label } from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, NoAccess, SystemShell, filterClass, friendlyError, linkButton, useData } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 // For people who run the research module (research.manage_papers): every posted paper, with hiding
 // (the author sees the reason; readers and the public lose it) and deleting (for good, with a
@@ -55,7 +56,7 @@ export default function ResearchModerationPage() {
             <tr key={paper.id} className="border-b border-slate-100">
               <td className="px-4 py-3 font-medium text-slate-800">{paper.title}<span className="block text-xs font-normal text-slate-500">{label(paper.paperType)}{paper.field ? ` · ${paper.field}` : ""}</span></td>
               <td className="px-4 py-3">{paper.authorName}<span className="block text-xs text-slate-500">{label(paper.authorKind)}</span></td>
-              <td className="px-4 py-3">{paper.postedAt ? new Date(paper.postedAt).toLocaleDateString("en-GB") : "—"}</td>
+              <td className="px-4 py-3">{showDate(paper.postedAt)}</td>
               <td className="px-4 py-3">{paper.visibility === "PUBLIC" ? "Yes" : "No"}</td>
               <td className="px-4 py-3 tabular-nums">{paper.views + paper.publicViews}</td>
               <td className="px-4 py-3">{paper.blocked ? <span className="text-red-700">Hidden: {paper.blockReason}</span> : "Shown"}</td>

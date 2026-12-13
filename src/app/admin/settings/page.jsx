@@ -30,7 +30,6 @@ function Area({ item, area }) {
       <span className="mt-4 font-semibold text-slate-800">{item.title}</span>
       <span className="mt-2 text-sm text-slate-500">{item.description}</span>
       {area && <span className="mt-3 text-sm text-slate-700">{area.detail}</span>}
-      {area && !area.inUse && <span className="mt-1 text-xs text-slate-500">Saved only. Nothing in CERIMS uses it yet.</span>}
     </Link>
   );
 }

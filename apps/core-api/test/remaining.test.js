@@ -186,7 +186,7 @@ test("a paid order on a cancelled meal becomes a refund that balances the books 
 test("settings are per institution, checked, and never store credentials", live(async () => {
   const a = tenant();
   const b = tenant();
-  const saved = await a.call("PUT", "/settings/general", { systemName: "North ERP", supportEmail: "Help@North.edu", maintenanceMode: false });
+  const saved = await a.call("PUT", "/settings/general", { supportEmail: "Help@North.edu", maintenanceMode: false });
   assert.strictEqual(saved.status, 200, saved.error);
   assert.strictEqual((await a.call("GET", "/settings/general")).data.supportEmail, "help@north.edu");
   assert.deepStrictEqual((await b.call("GET", "/settings/general")).data, {}, "another institution is untouched");
@@ -194,7 +194,7 @@ test("settings are per institution, checked, and never store credentials", live(
   assert.strictEqual((await a.call("PUT", "/settings/branding", { primaryColor: "red" })).status, 400);
   assert.strictEqual((await a.call("PUT", "/settings/smtp", { password: "secret" })).status, 409, "no credentials through settings");
   assert.strictEqual((await a.call("GET", "/settings/smtp")).data.managedElsewhere, true);
-  assert.strictEqual((await a.call("PUT", "/settings/general", { systemName: "x" }, "TEACHER")).status, 403);
+  assert.strictEqual((await a.call("PUT", "/settings/general", { supportPhone: "1" }, "TEACHER")).status, 403);
   const logo = { fileName: "logo.png", contentBase64: Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(10)]).toString("base64") };
   assert.strictEqual((await a.call("PUT", "/settings/logo", { logo })).status, 200);
   assert.strictEqual((await a.call("PUT", "/settings/logo", { logo: { fileName: "x.png", contentBase64: Buffer.from("<svg>").toString("base64") } })).status, 400);
@@ -232,11 +232,11 @@ test("the settings front page tells how each area really stands", live(async () 
   const before = await look();
   assert.strictEqual(Object.keys(before).length, 12);
   for (const key of ["general", "branding", "logo", "calendar", "payment"]) assert.strictEqual(before[key].state, "EMPTY", key);
-  assert.strictEqual(before.branding.inUse, false);
+  for (const key of ["theme", "language", "timezone"]) assert.strictEqual(before[key].state, "READY", key);
 
   // The registered name is offered as the profile, and only what is filled in counts.
   assert.ok((await ctx.call("GET", "/settings/institution")).data.data.institutionName);
-  await ctx.call("PUT", "/settings/branding", { brandName: "North", tagline: "", primaryColor: "#112233", secondaryColor: "#445566" });
+  await ctx.call("PUT", "/settings/branding", { brandName: "North", tagline: "", primaryColor: "#112233", secondaryColor: "#223344" });
   const branding = (await look()).branding;
   assert.deepStrictEqual([branding.state, branding.detail], ["PARTLY", "3 of 4 filled in."]);
 

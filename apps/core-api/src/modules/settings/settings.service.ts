@@ -5,37 +5,45 @@ import { HostelError } from "../hostel/hostel.common";
 import { detectMimeType } from "../hostel/hostel-documents.repository";
 import { isSmtpConfigured } from "../hostel/hostel-email.service";
 import { Actor, audit } from "../identity/identity.service";
+import { notificationService } from "../notifications/notifications.service";
 
 const fail = (status: number, message: string): never => {
   throw new HostelError(status, message);
 };
 
-type FieldType = "text" | "email" | "textarea" | "bool" | "number" | "date" | "color" | "image";
-type Section = { fields: Record<string, { type: FieldType; max?: number; min?: number }>; notes: string[] };
+type FieldType = "text" | "email" | "textarea" | "bool" | "number" | "date" | "color" | "image" | "choice";
+type Section = { fields: Record<string, { type: FieldType; max?: number; min?: number; choices?: string[] }>; notes: string[] };
 
 const MAX_IMAGE_BYTES = 512 * 1024;
-
-// Said on every page whose values are kept but change nothing yet, so nobody waits for an effect.
-const ONLY_SAVED = "These values are saved, but no part of CERIMS uses them yet.";
 
 // Every settings page and the fields it may store. Anything else sent is refused.
 export const SECTIONS: Record<string, Section> = {
   general: {
-    fields: { systemName: { type: "text" }, supportEmail: { type: "email" }, supportPhone: { type: "text", max: 30 }, maintenanceMode: { type: "bool" }, registrationEnabled: { type: "bool" } },
-    notes: ["Only maintenance mode changes how CERIMS works. The other values here are saved, but nothing uses them yet.", "Maintenance mode is enforced: while it is on, only admins can use the system.", "Public sign-up is controlled by the platform."],
+    fields: { supportEmail: { type: "email" }, supportPhone: { type: "text", max: 30 }, maintenanceMode: { type: "bool" } },
+    notes: ["The support contact is shown at the foot of the portal and on the sign-in page of people who used it before.", "While maintenance mode is on, only admins can use CERIMS."],
   },
+  // The name and contact are the institution's own record, so every paper, email and public page follows them.
   institution: {
-    fields: { institutionName: { type: "text" }, shortName: { type: "text", max: 50 }, institutionEmail: { type: "email" }, phone: { type: "text", max: 30 }, address: { type: "textarea" }, website: { type: "text" } },
-    notes: [ONLY_SAVED, "Until you save your own, the name and contact are the ones your institution registered with."],
+    fields: { institutionName: { type: "text", max: 255 }, shortName: { type: "text", max: 50 }, institutionEmail: { type: "email" }, phone: { type: "text", max: 30 }, address: { type: "textarea", max: 500 }, website: { type: "text" } },
+    notes: ["Used on printed papers, certificates, ID cards, emails and public pages. Papers printed before keep the old name.", "The people who run CERIMS are told when the name changes."],
   },
   timezone: {
-    fields: { timezone: { type: "text", max: 60 }, dateFormat: { type: "text", max: 20 }, timeFormat: { type: "text", max: 20 } },
-    notes: [ONLY_SAVED, "CERIMS works in Bangladesh time. Hostel due dates and meal times use the time zone in Hostel Rent Settings."],
+    fields: { dateFormat: { type: "choice", choices: ["D MMM YYYY", "DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"] }, timeFormat: { type: "choice", choices: ["12", "24"] } },
+    notes: ["How dates and times are written on the screen, for everyone in your institution.", "CERIMS works in Bangladesh time (GMT+6): class days, deadlines and daily jobs all follow it."],
   },
-  language: { fields: { defaultLanguage: { type: "text", max: 20 }, allowLanguageSwitch: { type: "bool" } }, notes: [ONLY_SAVED] },
-  theme: { fields: { defaultTheme: { type: "text", max: 20 }, allowThemeSwitch: { type: "bool" }, primaryColor: { type: "color" } }, notes: [ONLY_SAVED] },
-  branding: { fields: { brandName: { type: "text" }, tagline: { type: "text" }, primaryColor: { type: "color" }, secondaryColor: { type: "color" } }, notes: [ONLY_SAVED] },
-  logo: { fields: { logo: { type: "image" }, darkLogo: { type: "image" }, favicon: { type: "image" } }, notes: [ONLY_SAVED, "Images must be PNG or JPG, up to 512 KB each."] },
+  language: {
+    fields: { defaultLanguage: { type: "choice", choices: ["en", "bn"] }, allowLanguageSwitch: { type: "bool" } },
+    notes: ["What CERIMS itself writes is shown in the chosen language: sign-in, the portal and the office pages. Each person can choose their own in the portal and under My Account.", "Names, notices and anything people typed stay as they were written."],
+  },
+  theme: {
+    fields: { defaultTheme: { type: "choice", choices: ["light", "dark", "system"] }, allowThemeSwitch: { type: "bool" } },
+    notes: ["“As the device” follows the phone or computer of each person. Printed papers are always light."],
+  },
+  branding: {
+    fields: { brandName: { type: "text", max: 40 }, tagline: { type: "text", max: 80 }, primaryColor: { type: "color" }, secondaryColor: { type: "color" } },
+    notes: ["The name and line at the top of the menu, the portal and the sign-in page, and the colours of buttons, links and the menu."],
+  },
+  logo: { fields: { logo: { type: "image" }, darkLogo: { type: "image" }, favicon: { type: "image" } }, notes: ["PNG or JPG, up to 512 KB each.", "The logo is also printed on certificates, ID cards and other papers."] },
 };
 
 // Credentials are never stored through settings. Email uses the server's SMTP settings,
@@ -57,6 +65,10 @@ const clean = (section: Section, input: any) => {
       continue;
     }
     switch (field.type) {
+      case "choice":
+        if (!field.choices!.includes(value as string)) fail(400, `${key} must be one of: ${field.choices!.join(", ")}.`);
+        result[key] = value;
+        break;
       case "bool":
         if (typeof value !== "boolean") fail(400, `${key} must be on or off.`);
         result[key] = value;
@@ -100,7 +112,7 @@ const clean = (section: Section, input: any) => {
   return result;
 };
 
-export type AreaState = { key: string; state: "READY" | "PARTLY" | "EMPTY" | "ATTENTION"; detail: string; inUse: boolean };
+export type AreaState = { key: string; state: "READY" | "PARTLY" | "EMPTY" | "ATTENTION"; detail: string };
 
 const day = (value: string) => new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}T00:00:00Z`));
 
@@ -110,35 +122,63 @@ const calendarState = async (tenantId: string): Promise<Omit<AreaState, "key">> 
     `SELECT name, starts_on::text AS starts, ends_on::text AS ends, ends_on < (NOW() AT TIME ZONE 'Asia/Dhaka')::date AS over
      FROM acad_sessions WHERE institution_id = $1 AND is_current`, [tenantId]);
   const session = rows[0];
-  if (!session) return { state: "EMPTY", detail: "No session is marked as the current one.", inUse: true };
+  if (!session) return { state: "EMPTY", detail: "No session is marked as the current one." };
   const text = `The current session is ${session.name}, ${day(session.starts)} to ${day(session.ends)}.`;
-  return session.over ? { state: "ATTENTION", detail: `${text} It is over.`, inUse: true } : { state: "READY", detail: text, inUse: true };
+  return session.over ? { state: "ATTENTION", detail: `${text} It is over.` } : { state: "READY", detail: text };
 };
 
 export const paymentState = async (tenantId: string): Promise<Omit<AreaState, "key">> => {
   const { rows } = await postgresService.query(
     "SELECT environment, enabled, last_test_ok FROM hostel_gateway_config WHERE institution_id = $1 AND provider = 'bKash' AND credentials_encrypted <> ''", [tenantId]);
   const bkash = rows[0];
-  if (!bkash) return { state: "EMPTY", detail: "bKash is not set up, so nobody can pay online.", inUse: true };
-  if (!bkash.enabled) return { state: "PARTLY", detail: "bKash details are saved, but online payment is switched off.", inUse: true };
-  if (bkash.last_test_ok === false) return { state: "ATTENTION", detail: "bKash is switched on, but the last connection check failed.", inUse: true };
-  if (bkash.environment === "sandbox") return { state: "PARTLY", detail: "bKash is switched on in test mode (sandbox). No real money moves.", inUse: true };
-  return bkash.last_test_ok ? { state: "READY", detail: "bKash is switched on, and the last connection check passed.", inUse: true }
-    : { state: "PARTLY", detail: "bKash is switched on, but the connection has not been checked.", inUse: true };
+  if (!bkash) return { state: "EMPTY", detail: "bKash is not set up, so nobody can pay online." };
+  if (!bkash.enabled) return { state: "PARTLY", detail: "bKash details are saved, but online payment is switched off." };
+  if (bkash.last_test_ok === false) return { state: "ATTENTION", detail: "bKash is switched on, but the last connection check failed." };
+  if (bkash.environment === "sandbox") return { state: "PARTLY", detail: "bKash is switched on in test mode (sandbox). No real money moves." };
+  return bkash.last_test_ok ? { state: "READY", detail: "bKash is switched on, and the last connection check passed." }
+    : { state: "PARTLY", detail: "bKash is switched on, but the connection has not been checked." };
 };
 
 const backupState = async (): Promise<Omit<AreaState, "key">> => {
   const { enabled, lastGoodAt, inTrouble } = await backupService.state(false);
-  if (!enabled) return { state: "EMPTY", detail: "Daily backups are switched off on the server.", inUse: true };
-  if (inTrouble) return { state: "ATTENTION", detail: "The daily backup has a problem. The people who run the platform are told.", inUse: true };
-  return lastGoodAt ? { state: "READY", detail: "The whole database is backed up every day.", inUse: true } : { state: "PARTLY", detail: "The first backup has not been made yet.", inUse: true };
+  if (!enabled) return { state: "EMPTY", detail: "Daily backups are switched off on the server." };
+  if (inTrouble) return { state: "ATTENTION", detail: "The daily backup has a problem. The people who run the platform are told." };
+  return lastGoodAt ? { state: "READY", detail: "The whole database is backed up every day." } : { state: "PARTLY", detail: "The first backup has not been made yet." };
 };
 
-// What the institution registered with stands in for a profile it has not saved.
+// ---- How CERIMS looks for an institution ----
+
+const bright = (colour: string) => {
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const againstWhite = (colour: string) => 1.05 / (bright(colour) + 0.05);
+
+// White words stand on both colours, and the main colour is also the colour of links on white.
+const checkColours = (values: Record<string, unknown>) => {
+  if (values.primaryColor && againstWhite(values.primaryColor as string) < 4.5) fail(400, "The main colour is too light: white words on it would be hard to read. Choose a darker one.");
+  if (values.secondaryColor && againstWhite(values.secondaryColor as string) < 7) fail(400, "The menu colour is too light: the words of the menu would be hard to read. Choose a darker one.");
+};
+
+const IMAGES = ["logo", "darkLogo", "favicon"];
+const LOOK = ["general", "institution", "timezone", "language", "theme", "branding"];
+
+// The institution's own record, in the words of the settings page.
+const PROFILE_COLUMNS: Record<string, string> = { institutionName: "name", institutionEmail: "contact_email", phone: "contact_phone", address: "address" };
 const registeredProfile = async (tenantId: string) => {
   const { rows } = await postgresService.query("SELECT name, contact_email, contact_phone, address FROM erp_tenants WHERE id = $1", [tenantId]);
   const found = { institutionName: rows[0]?.name, institutionEmail: rows[0]?.contact_email, phone: rows[0]?.contact_phone, address: rows[0]?.address };
   return Object.fromEntries(Object.entries(found).filter(([, value]) => value));
+};
+
+// The platform approved the institution under its first name, so its people hear about a new one.
+const tellPlatform = async (actor: Actor, { from, to }: { from: string; to: string }) => {
+  if (actor.institutionId.startsWith("test-")) return;
+  const { rows } = await postgresService.query("SELECT id, institution_id FROM erp_users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE' AND id <> $1", [actor.userId]);
+  await notificationService.send(rows.map((person: any) => ({
+    institutionId: person.institution_id, userId: person.id, kind: "SYSTEM", link: "/admin/platform", refKey: `renamed:${actor.institutionId}`,
+    title: "An institution changed its name", body: `${from} is now called ${to}.`,
+  })));
 };
 
 const sectionOf = (name: string) => {
@@ -159,29 +199,63 @@ export const settingsService = {
       registeredProfile(tenantId), calendarState(tenantId), paymentState(tenantId), backupState(),
     ]);
     const maintenance = rows.some((row: any) => row.section === "general" && row.maintenance);
+    const saved = new Set(rows.map((row: any) => row.section));
     const areas: AreaState[] = Object.entries(SECTIONS).map(([key, section]) => {
       const filled = new Set<string>([...(rows.find((row: any) => row.section === key)?.filled || []), ...(key === "institution" ? Object.keys(registered) : [])]);
       const fields = Object.entries(section.fields).filter(([, field]) => field.type !== "bool").map(([name]) => name);
       const count = fields.filter((name) => filled.has(name)).length;
       const state = count === 0 ? "EMPTY" : count < fields.length ? "PARTLY" : "READY";
       const detail = count === 0 ? "Nothing is saved yet." : `${count} of ${fields.length} filled in.`;
-      return key === "general" && maintenance ? { key, state: "ATTENTION", detail: "Maintenance mode is on: only admins can use CERIMS.", inUse: true } : { key, state, detail, inUse: key === "general" };
+      if (key === "general" && maintenance) return { key, state: "ATTENTION", detail: "Maintenance mode is on: only admins can use CERIMS." };
+      // These work from the first day, with a usual choice until another is saved.
+      if (["timezone", "language", "theme"].includes(key)) return { key, state: "READY", detail: saved.has(key) ? "Your own choice is in use." : "The usual choice is in use." };
+      return { key, state, detail };
     });
     const email = isSmtpConfigured();
     const sms = isSmsConfigured();
     areas.push(
       { key: "calendar", ...calendar },
-      { key: "smtp", state: email ? "READY" : "EMPTY", detail: email ? "The server has an email account to send from." : "The server has no email account, so no email is sent.", inUse: true },
-      { key: "sms", state: sms ? "READY" : "EMPTY", detail: sms ? "The server has an SMS provider." : "The server has no SMS provider, so no SMS is sent.", inUse: true },
+      { key: "smtp", state: email ? "READY" : "EMPTY", detail: email ? "The server has an email account to send from." : "The server has no email account, so no email is sent." },
+      { key: "sms", state: sms ? "READY" : "EMPTY", detail: sms ? "The server has an SMS provider." : "The server has no SMS provider, so no SMS is sent." },
       { key: "payment", ...payment }, { key: "backup", ...backup });
     return { areas, maintenance };
+  },
+
+  // Everything the screens need to look and read as the institution chose.
+  async look(tenantId: string) {
+    const [{ rows }, { rows: pictures }, profile] = await Promise.all([
+      postgresService.query("SELECT section, data FROM erp_settings WHERE tenant_id = $1 AND section = ANY($2)", [tenantId, LOOK]),
+      postgresService.query(
+        `SELECT key, EXTRACT(EPOCH FROM s.updated_at)::bigint AS at FROM erp_settings s, jsonb_each(s.data) WHERE s.tenant_id = $1 AND s.section = 'logo' AND jsonb_typeof(value) = 'object'`, [tenantId]),
+      registeredProfile(tenantId),
+    ]);
+    const of = (section: string) => rows.find((row: any) => row.section === section)?.data || {};
+    const picture = (key: string) => { const found = pictures.find((row: any) => row.key === key); return found ? `/public/look/${encodeURIComponent(tenantId)}/${key}?v=${found.at}` : null; };
+    const { maintenanceMode: _, ...support } = of("general");
+    const branding = of("branding"), time = of("timezone"), language = of("language"), theme = of("theme"), institution = of("institution");
+    return {
+      institutionId: tenantId, ...profile, shortName: institution.shortName || "", website: institution.website || "",
+      supportEmail: support.supportEmail || "", supportPhone: support.supportPhone || "",
+      brandName: branding.brandName || "", tagline: branding.tagline || "", primaryColor: branding.primaryColor || null, secondaryColor: branding.secondaryColor || null,
+      logo: picture("logo"), darkLogo: picture("darkLogo"), favicon: picture("favicon"),
+      theme: theme.defaultTheme || "light", allowTheme: theme.allowThemeSwitch !== false,
+      language: language.defaultLanguage || "en", allowLanguage: language.allowLanguageSwitch !== false,
+      dateFormat: time.dateFormat || "D MMM YYYY", timeFormat: time.timeFormat || "24",
+    };
+  },
+
+  // A logo is shown to anyone, for example before signing in.
+  async picture(tenantId: string, name: string) {
+    const { rows: [row] } = IMAGES.includes(name) ? await postgresService.query("SELECT data->$2 AS picture FROM erp_settings WHERE tenant_id = $1 AND section = 'logo'", [tenantId, name]) : { rows: [] as any[] };
+    if (!row?.picture?.contentBase64) return fail(404, "There is no such picture.");
+    return { type: row.picture.mimeType as string, content: Buffer.from(row.picture.contentBase64, "base64") };
   },
 
   async get(tenantId: string, name: string) {
     if (SECRET_SECTIONS[name]) return { section: name, data: {}, notes: [SECRET_SECTIONS[name]], managedElsewhere: true, updatedAt: null };
     const section = sectionOf(name);
     const { rows } = await postgresService.query("SELECT data, updated_by, updated_at FROM erp_settings WHERE tenant_id = $1 AND section = $2", [tenantId, name]);
-    const data = name === "institution" ? { ...(await registeredProfile(tenantId)), ...rows[0]?.data } : rows[0]?.data || {};
+    const data = name === "institution" ? { ...rows[0]?.data, ...(await registeredProfile(tenantId)) } : rows[0]?.data || {};
     return { section: name, data, notes: section.notes, managedElsewhere: false, updatedBy: rows[0]?.updated_by || null, updatedAt: rows[0]?.updated_at || null };
   },
 
@@ -189,14 +263,27 @@ export const settingsService = {
   async save(actor: Actor, name: string, input: any) {
     const section = sectionOf(name);
     const values = clean(section, input);
+    checkColours(values);
+    if (name === "institution" && "institutionName" in values && !values.institutionName) fail(400, "The institution needs a name.");
+    let renamed: { from: string; to: string } | null = null;
     await postgresService.transaction(async (tx) => {
+      if (name === "institution") {
+        const { rows: [tenant] } = await tx.query("SELECT name FROM erp_tenants WHERE id = $1 FOR UPDATE", [actor.institutionId]);
+        const own = Object.keys(PROFILE_COLUMNS).filter((key) => key in values);
+        if (own.length) {
+          await tx.query(`UPDATE erp_tenants SET ${own.map((key, index) => `${PROFILE_COLUMNS[key]} = $${index + 2}`).join(", ")}, updated_at = NOW() WHERE id = $1`, [actor.institutionId, ...own.map((key) => values[key] ?? "")]);
+        }
+        if (values.institutionName && values.institutionName !== tenant.name) renamed = { from: tenant.name, to: values.institutionName as string };
+        for (const key of own) delete values[key];
+      }
       await tx.query(
         `INSERT INTO erp_settings (tenant_id, section, data, updated_by) VALUES ($1, $2, $3, $4)
          ON CONFLICT (tenant_id, section) DO UPDATE SET data = erp_settings.data || EXCLUDED.data, updated_by = EXCLUDED.updated_by, updated_at = NOW()`,
         [actor.institutionId, name, JSON.stringify(values), actor.email]
       );
-      await audit(tx, actor, "Updated", "Settings", name, `Saved ${name} settings: ${Object.keys(values).join(", ")}.`);
+      await audit(tx, actor, "Updated", "Settings", name, renamed ? `Renamed the institution from ${(renamed as { from: string }).from} to ${(renamed as { to: string }).to}.` : `Saved ${name} settings: ${Object.keys(clean(section, input)).join(", ")}.`);
     });
+    if (renamed) await tellPlatform(actor, renamed);
     return this.get(actor.institutionId, name);
   },
 };

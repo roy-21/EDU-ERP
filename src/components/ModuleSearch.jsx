@@ -47,7 +47,7 @@ export default function SearchInput() {
           value={localQuery} // এখন লোকাল স্টেট ব্যবহার করা হচ্ছে
           onChange={(e) => setLocalQuery(e.target.value)} // লোকাল স্টেট আপডেট হচ্ছে
           placeholder="Search 32 Modules..."
-          className="w-full pl-9 pr-8 py-2 text-sm bg-gray-800 border border-gray-700 rounded-md text-gray-300 placeholder-gray-500 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+          className="w-full pl-9 pr-8 py-2 text-sm bg-white/10 border border-white/15 rounded-md text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500 transition-colors"
         />
         
         {/* Clear Button (যদি কিছু টাইপ করা থাকে) */}

@@ -43,7 +43,7 @@ export const PassCode = ({ pass }) => <div role="img" aria-label={`QR code of pa
 
 export const printPass = (pass) =>
   printPage({
-    title: `Bus pass ${pass.code}`,
+    title: `Bus pass ${pass.code}`, head: false,
     style: ".card{width:86mm;border:1px solid #334155;border-radius:4mm;padding:5mm;display:flex;gap:5mm;align-items:center}.card svg{width:28mm;height:28mm}.card h2{margin:0 0 2mm;font-size:13pt}.card p{margin:0 0 1mm;font-size:9.5pt}",
     body: `<div class="card"><div>${pass.qr}</div><div><h2>Bus pass</h2><p>${escapeHtml(pass.institution || "")}</p><p><b>${escapeHtml(pass.holderName)}</b> ${escapeHtml(pass.holderNo)}</p><p>${escapeHtml(pass.routeName)}, ${escapeHtml(pass.stopName)}</p><p>${escapeHtml(pass.validFrom)} to ${escapeHtml(pass.validTo)}</p><p>${escapeHtml(pass.code)}</p></div></div>`,
   });

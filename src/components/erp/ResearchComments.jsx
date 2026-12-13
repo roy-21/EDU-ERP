@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { research } from "@/lib/researchApi";
 import { inputClass } from "./ui";
+import { showDateTime } from "@/lib/dates";
 
 // Comments with one level of replies, for research papers and calls for collaborators alike. `ops`
 // says which API the edits go to; the server says what each person may do with each comment.
@@ -10,7 +11,7 @@ import { inputClass } from "./ui";
 const btn = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 const primary = "rounded-lg bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50";
 
-export const when = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+export const when = (iso) => (iso ? showDateTime(iso) : "");
 
 export const paperCommentOps = { edit: research.editComment, remove: research.removeComment, hide: research.hideComment, show: research.showComment };
 export const callCommentOps = { edit: research.editCallComment, remove: research.removeCallComment, hide: research.hideCallComment, show: research.showCallComment };

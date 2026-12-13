@@ -9,6 +9,7 @@ import { FileViewer } from "./LibraryViews";
 import { Comment, CommentForm } from "./ResearchComments";
 import ResearchCalls from "./ResearchCalls";
 import { Field, FormModal, friendlyError, inputClass, useData } from "./ui";
+import { showDate } from "@/lib/dates";
 
 // Research papers for one person, in the admin pages and the student portal alike: browse
 // everyone's posted papers (with research.read), post and manage one's own (with research.create),
@@ -245,7 +246,7 @@ function PaperPanel({ paperId, me, onClose, onChanged, onRead, onEdit }) {
               <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
                 {[["Type", label(p.paperType)], ["Field", p.field], ["Journal / conference", p.venue], ["Year", p.publishedYear], ["DOI", p.doi], ["Language", p.language],
                   ["Keywords", p.keywords], ["File", p.fileName ? `${p.format} · ${sizeOf(p.sizeBytes)}${p.allowDownload ? "" : " · read online only"}` : "none yet"],
-                  ["Posted", p.postedAt ? new Date(p.postedAt).toLocaleDateString("en-GB") : "draft"], ["Read", `${p.views} here, ${p.publicViews} through the public link · ${p.downloads} downloads`]]
+                  ["Posted", p.postedAt ? showDate(p.postedAt) : "draft"], ["Read", `${p.views} here, ${p.publicViews} through the public link · ${p.downloads} downloads`]]
                   .filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => <div key={k}><dt className="text-slate-500">{k}</dt><dd className="break-words text-slate-900">{v}</dd></div>)}
               </dl>
               {p.abstract && <p className="whitespace-pre-line leading-6 text-slate-700">{p.abstract}</p>}

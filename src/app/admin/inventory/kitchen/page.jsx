@@ -7,6 +7,7 @@ import { todayLocal } from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, NoAccess, StatGrid, SystemShell, filterClass, friendlyError, inputClass, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 import { downloadCsv, printTable } from "@/app/admin/hostel/_components/hostelExport";
 import { CRUMBS, Notice, StockDocumentForm, qty } from "../_components/inventoryUi";
+import { showMonth } from "@/lib/dates";
 
 const SHEET_COLUMNS = [
   { label: "Item", value: (r) => r.name },
@@ -117,7 +118,7 @@ export default function KitchenPage() {
   // so each view checks for its own shape (both have items).
   const isDay = view === "day" && Boolean(data?.meals);
   const isMonth = (view === "month" || view === "range") && Boolean(data?.days);
-  const periodLabel = isMonth ? (data.month ? new Date(`${data.month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }) : `${data.from} to ${data.to}`) : "";
+  const periodLabel = isMonth ? (data.month ? showMonth(data.month) : `${data.from} to ${data.to}`) : "";
   const term = itemSearch.trim().toLowerCase();
   const stockRows = isMonth ? data.items.filter((row) => !term || row.name.toLowerCase().includes(term) || row.sku.toLowerCase().includes(term) || row.category.toLowerCase().includes(term)) : [];
 

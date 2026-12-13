@@ -14,6 +14,8 @@ const geistMono = Geist_Mono({
 
 // src/app/admin/layout.jsx
 import AdminLayoutClient from "@/components/AdminLayoutClient";
+import LookProvider from "@/components/LookProvider";
+import { PAINT } from "@/lib/look-paint";
 
 export const metadata = {
   title: "CERIMS Admin Panel",
@@ -28,9 +30,15 @@ export default async function AdminLayout({ children, searchParams }) {
     return (
     <html
       lang="en"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
+      <head>
+        {/* The institution's colours, theme and language, before the first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: PAINT }} />
+      </head>
       <body className="min-h-full flex flex-col">
+        <LookProvider />
         <AdminLayoutClient searchQuery={query}>{children}</AdminLayoutClient>
       </body>
     </html>

@@ -1,10 +1,12 @@
 import { escapeHtml, printPage } from "./paper";
+import { showDate } from "./dates";
+import { fileUrl, look } from "./look";
 
 // A student ID card as markup in real sizes (85.6 × 54 mm, like a bank card). The same markup is shown
 // on the screen and printed, so what the office sees is what comes out. Every text in it is escaped;
 // the QR code and the barcode are pictures made by the server.
 
-const nice = (value) => (value ? new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
+const nice = (value) => (value ? showDate(value) : "");
 const css = (rules) => Object.entries(rules).map(([key, value]) => `${key}:${value}`).join(";");
 const LONG = 85.6, SHORT = 54;
 export const sizeOf = (layout) => (layout === "PORTRAIT" ? { width: SHORT, height: LONG } : { width: LONG, height: SHORT });
@@ -13,7 +15,7 @@ const box = (design, inside) => {
   const { width, height } = sizeOf(design.layout);
   return `<div style="${css({ width: `${width}mm`, height: `${height}mm`, "box-sizing": "border-box", border: "0.2mm solid #94a3b8", "border-radius": "3mm", overflow: "hidden", background: "#fff", color: "#0f172a", "font-family": "Arial, 'Noto Sans Bengali', sans-serif", display: "flex", "flex-direction": "column", "-webkit-print-color-adjust": "exact", "print-color-adjust": "exact", "text-align": "left" })}">${inside}</div>`;
 };
-const band = (design, text, size) => `<div style="${css({ background: design.colour, color: "#fff", padding: "1.6mm 3mm", "font-weight": 700, "font-size": `${size}mm`, "line-height": 1.15, "text-align": "center" })}">${escapeHtml(text)}</div>`;
+const band = (design, text, size, logo) => `<div style="${css({ background: design.colour, color: "#fff", padding: logo ? "1mm 3mm" : "1.6mm 3mm", "font-weight": 700, "font-size": `${size}mm`, "line-height": 1.15, "text-align": "center", display: "flex", "align-items": "center", "justify-content": "center", gap: "2mm" })}">${logo ? `<img alt="" src="${escapeHtml(logo)}" style="height:7mm;max-width:12mm;object-fit:contain;background:#fff;border-radius:1mm;padding:0.4mm">` : ""}<span>${escapeHtml(text)}</span></div>`;
 const line = (label, value) => (value ? `<div style="font-size:2.5mm;line-height:1.35"><span style="color:#475569">${label}</span> <b>${escapeHtml(value)}</b></div>` : "");
 const photo = (card, width, height) =>
   (card.photo
@@ -24,11 +26,11 @@ const svg = (markup, width, height) => (markup ? `<div style="width:${width}mm;h
 
 export const frontHtml = (design, institution, card) => {
   const name = `<div style="font-size:${card.name.length > 24 ? 3 : 3.6}mm;font-weight:700;line-height:1.15">${escapeHtml(card.name)}</div>${card.nameBn ? `<div style="font-size:2.8mm">${escapeHtml(card.nameBn)}</div>` : ""}<div style="font-size:2.5mm;color:#334155;margin-bottom:0.8mm">${escapeHtml(card.program)}</div>`;
-  const size = institution.length > 36 ? 3 : 3.6;
+  const size = institution.length > 36 ? 3 : 3.6, logo = fileUrl(look().logo);
   if (design.layout === "PORTRAIT") {
-    return box(design, `${band(design, institution, size)}<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:1.4mm;padding:2.5mm 3mm;text-align:center">${photo(card, 22, 27)}<div>${name}${facts(card)}</div></div>${band(design, "STUDENT", 2.6)}`);
+    return box(design, `${band(design, institution, size, logo)}<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:1.4mm;padding:2.5mm 3mm;text-align:center">${photo(card, 22, 27)}<div>${name}${facts(card)}</div></div>${band(design, "STUDENT", 2.6)}`);
   }
-  return box(design, `${band(design, institution, size)}<div style="flex:1;display:flex;gap:3mm;padding:2.5mm 3mm;align-items:flex-start">${photo(card, 20, 25)}<div style="flex:1;min-width:0">${name}${facts(card)}</div></div>${band(design, "STUDENT", 2.4)}`);
+  return box(design, `${band(design, institution, size, logo)}<div style="flex:1;display:flex;gap:3mm;padding:2.5mm 3mm;align-items:flex-start">${photo(card, 20, 25)}<div style="flex:1;min-width:0">${name}${facts(card)}</div></div>${band(design, "STUDENT", 2.4)}`);
 };
 
 export const backHtml = (design, card) => {
@@ -47,7 +49,7 @@ export const printCards = ({ design, institution, cards }, forCardPrinter) => {
   const { width, height } = sizeOf(design.layout);
   const sides = cards.map((card) => [frontHtml(design, institution, card), backHtml(design, card)]);
   if (forCardPrinter) {
-    return printPage({ title: "Student ID cards", style: `@page{size:${width}mm ${height}mm;margin:0}.side{break-after:page;width:${width}mm;height:${height}mm;overflow:hidden}`, body: sides.flat().map((side) => `<div class="side">${side}</div>`).join("") });
+    return printPage({ title: "Student ID cards", head: false, style: `@page{size:${width}mm ${height}mm;margin:0}.side{break-after:page;width:${width}mm;height:${height}mm;overflow:hidden}`, body: sides.flat().map((side) => `<div class="side">${side}</div>`).join("") });
   }
-  return printPage({ title: "Student ID cards", style: "@page{margin:10mm}.sheet{display:flex;flex-wrap:wrap;gap:4mm}.pair{display:flex;break-inside:avoid}", body: `<div class="sheet">${sides.map((pair) => `<div class="pair">${pair.join("")}</div>`).join("")}</div>` });
+  return printPage({ title: "Student ID cards", head: false, style: "@page{margin:10mm}.sheet{display:flex;flex-wrap:wrap;gap:4mm}.pair{display:flex;break-inside:avoid}", body: `<div class="sheet">${sides.map((pair) => `<div class="pair">${pair.join("")}</div>`).join("")}</div>` });
 };

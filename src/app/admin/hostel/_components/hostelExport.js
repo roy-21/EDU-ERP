@@ -1,3 +1,6 @@
+import { showDateTime } from "@/lib/dates";
+import { escapeHtml, printPage, tableHtml } from "@/lib/paper";
+
 // Reads text from a CSV file, supporting quoted cells and any line ending.
 export const parseCsv = (text) => {
   const rows = [];
@@ -70,46 +73,9 @@ export const downloadCsv = (filename, columns, rows) => {
 
 // Opens a clean page with the browser print dialog, which can save it as a PDF.
 export const printTable = (title, columns, rows) => {
-  const win = window.open("", "_blank");
-  if (!win) {
-    throw new Error("Allow pop-ups for this site to print the report.");
-  }
-
-  const doc = win.document;
-  doc.title = title;
-
-  const style = doc.createElement("style");
-  style.textContent = `
-    body { font-family: Arial, sans-serif; color: #1e293b; margin: 24px; }
-    h1 { font-size: 20px; margin: 0 0 4px; }
-    p { font-size: 12px; color: #64748b; margin: 0 0 16px; }
-    table { border-collapse: collapse; width: 100%; font-size: 12px; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-    th { background: #f1f5f9; }
-  `;
-  doc.head.appendChild(style);
-
-  const heading = doc.createElement("h1");
-  heading.textContent = title;
-  const generated = doc.createElement("p");
-  generated.textContent = `Generated ${new Date().toLocaleString("en-GB")}`;
-
-  const table = doc.createElement("table");
-  const headerRow = table.createTHead().insertRow();
-  columns.forEach((column) => {
-    const th = doc.createElement("th");
-    th.textContent = column.label;
-    headerRow.appendChild(th);
+  printPage({
+    title,
+    landscape: columns.length > 6,
+    body: `<h1>${escapeHtml(title)}</h1><p class="muted">Generated ${escapeHtml(showDateTime(new Date()))}</p>${tableHtml(columns.map((column) => column.label), cellValues(columns, rows))}`,
   });
-  const body = table.createTBody();
-  cellValues(columns, rows).forEach((cells) => {
-    const tr = body.insertRow();
-    cells.forEach((value) => {
-      tr.insertCell().textContent = value === null || value === undefined ? "" : String(value);
-    });
-  });
-
-  doc.body.append(heading, generated, table);
-  win.focus();
-  win.print();
 };

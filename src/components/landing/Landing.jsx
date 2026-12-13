@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   ArrowRight, ArrowRightLeft, BadgeCheck, Bot, BookOpen, Briefcase, Building2, Calculator, ChartLine, CheckCircle2, ChevronDown, Database,
@@ -450,6 +450,14 @@ function Footer({ t }) {
 export default function Landing() {
   const lang = useSyncExternalStore(subscribe, readLang, () => "bn");
   const t = content[lang];
+  // The pages that open from here (sign-in, register, the open library) start in the same language.
+  useEffect(() => {
+    try {
+      localStorage.setItem(LANG_KEY, lang);
+    } catch {
+      // Private windows may refuse storage; those pages then start in English.
+    }
+  }, [lang]);
   return (
     <main lang={lang === "bn" ? "bn" : "en"} style={lang === "bn" ? bnFont : undefined} className="min-h-screen overflow-x-hidden bg-white text-slate-900">
       <Header t={t} lang={lang} />

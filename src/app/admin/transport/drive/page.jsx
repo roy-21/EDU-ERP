@@ -5,6 +5,7 @@ import { transportApi } from "@/lib/transportApi";
 import { ScanBox } from "@/components/erp/LibraryViews";
 import { BusProgress, DIRECTION } from "@/components/erp/TransportParts";
 import { ErrorBanner, SystemShell, dangerButton, friendlyError, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+import { showTime } from "@/lib/dates";
 
 // Sends the phone's place while this page is open. The browser asks the driver first.
 function useSendPlace(tripId) {
@@ -25,7 +26,7 @@ function useSendPlace(tripId) {
       last = Date.now();
       try {
         await transportApi.position(tripId, { lat: at.coords.latitude, lng: at.coords.longitude, speed: at.coords.speed === null ? null : at.coords.speed * 3.6 });
-        setState({ text: `Place sent ${new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.`, ok: true });
+        setState({ text: `Place sent ${showTime(new Date(), { seconds: true })}.`, ok: true });
       } catch (err) {
         setState({ text: `Not sent: ${friendlyError(err)}`, ok: false });
       }

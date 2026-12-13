@@ -7,6 +7,7 @@ import { label } from "@/components/erp/QuickForm";
 import { ScanBox, ScanResult } from "@/components/erp/LibraryViews";
 import { ErrorBanner, NoAccess, SystemShell, friendlyError, inputClass, linkButton, money, primaryButton, secondaryButton } from "@/components/erp/ui";
 import { openBlob, placeOf } from "@/lib/libraryApi";
+import { showTime } from "@/lib/dates";
 
 // The circulation desk. Lend: scan the reader's card, then each book. Return: scan each book.
 // A desk reader (QR, barcode or RFID) types the code and presses Enter, so nobody needs the mouse.
@@ -114,7 +115,7 @@ export default function DeskPage() {
 
   if (isReady && !can("library.create", "library.update")) return <NoAccess />;
 
-  const note = (result, code) => setLog((previous) => [{ ...result, code, at: new Date().toLocaleTimeString() }, ...previous].slice(0, 30));
+  const note = (result, code) => setLog((previous) => [{ ...result, code, at: showTime(new Date(), { seconds: true }) }, ...previous].slice(0, 30));
   const ticketAction = async (work, code) => {
     setBusy(true);
     setError("");
@@ -161,7 +162,7 @@ export default function DeskPage() {
       else if (result.member) setMember(result.member);
       if (mode === "ISSUE" && !member && result.kind === "COPY") result.message = `Scan the reader's card first. ${result.message}`;
       if (mode === "RETURN" && damage.on && result.result !== "REFUSED") setDamage({ on: false, charge: "", note: "" });
-      setLog((previous) => [{ ...result, code, at: new Date().toLocaleTimeString() }, ...previous].slice(0, 30));
+      setLog((previous) => [{ ...result, code, at: showTime(new Date(), { seconds: true }) }, ...previous].slice(0, 30));
     } catch (err) {
       setError(friendlyError(err));
     } finally {

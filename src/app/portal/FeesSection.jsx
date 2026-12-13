@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { portalApi } from "@/lib/identityServices";
 import { DataTable, money, primaryButton, secondaryButton } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 const ONLINE_STYLE = { Completed: "text-green-700", Initiated: "text-amber-700", Review: "text-red-700", Failed: "text-red-700" };
 const ONLINE_LABEL = { Completed: "Paid", Initiated: "Waiting for bKash", Review: "Being checked by the office", Failed: "Failed", Cancelled: "Cancelled", Expired: "Not finished", Created: "Starting" };
@@ -80,7 +81,7 @@ export default function FeesSection({ fees, student }) {
           <ul className="mt-1 space-y-0.5">
             {recentOnline.map((p) => (
               <li key={p.id}>
-                {new Date(p.createdAt).toLocaleDateString("en-GB")} · {p.invoiceTitle} · {money(p.amount)} · <span className={`font-medium ${ONLINE_STYLE[p.status] || ""}`}>{ONLINE_LABEL[p.status] || p.status}</span>
+                {showDate(p.createdAt)} · {p.invoiceTitle} · {money(p.amount)} · <span className={`font-medium ${ONLINE_STYLE[p.status] || ""}`}>{ONLINE_LABEL[p.status] || p.status}</span>
                 {p.receiptNumber && <> · receipt <span className="font-mono">{p.receiptNumber}</span></>}{p.payerName && <> · by {p.payerName}</>}
               </li>
             ))}

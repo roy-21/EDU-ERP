@@ -7,6 +7,7 @@ import { useMe } from "@/lib/useMe";
 import QuickForm from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, NoAccess, StatGrid, SystemShell, ViewModal, formatDateTime, friendlyError, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 import { KindBadge, LinkCard, qty, signed } from "./_components/inventoryUi";
+import { showMonth } from "@/lib/dates";
 
 const ALERT_STYLES = {
   danger: "border-red-200 bg-red-50 text-red-800",
@@ -14,7 +15,7 @@ const ALERT_STYLES = {
   info: "border-slate-200 bg-slate-50 text-slate-700",
 };
 
-const monthLabel = (key) => new Date(`${key}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "short", timeZone: "UTC" });
+const monthLabel = (key) => showMonth(key, { short: true, noYear: true });
 
 // Stock in against stock out by value, month by month.
 function MonthlyChart({ months }) {

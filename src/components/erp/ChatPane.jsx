@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { sendTyping } from "@/lib/realtime";
+import { showDateTime } from "@/lib/dates";
 
-const time = (iso) => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const time = (iso) => showDateTime(iso, { noYear: true });
 
 // One conversation: messages (mine on the right), "Seen", "typing...", and the box to write in.
 // Enter sends, Shift+Enter starts a new line.

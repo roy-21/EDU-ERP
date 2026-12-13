@@ -7,6 +7,7 @@ import { label } from "./QuickForm";
 import { BookEngagement, Stars } from "./BookEngagement";
 import { FileViewer } from "./LibraryViews";
 import { friendlyError, useData } from "./ui";
+import { showDate } from "@/lib/dates";
 
 // The platform-wide library: public e-books and repository items of every institution, the printed
 // catalogues institutions share, and (signed in) the reader's own shelf. Opening a title shows who
@@ -240,7 +241,7 @@ function Shelf({ engagement, onOpen, version }) {
             <span className="flex items-center gap-3 text-xs text-slate-600">
               {entry.rating !== null && <span className="flex items-center gap-1"><Stars value={entry.rating} /> {entry.rating}</span>}
               {entry.kind === "BOOK" && <span className={entry.available ? "text-green-700" : ""}>{entry.available ? `${entry.available} on the shelf` : "All out"}</span>}
-              <span>saved {new Date(entry.savedAt).toLocaleDateString("en-GB")}</span>
+              <span>saved {showDate(entry.savedAt)}</span>
             </span>
           </button>
         </li>

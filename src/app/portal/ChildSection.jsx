@@ -5,6 +5,7 @@ import { portalApi } from "@/lib/identityServices";
 import { ErrorBanner, useData } from "@/components/erp/ui";
 import GuardianChat from "./GuardianChat";
 import { useRealtime } from "@/lib/realtime";
+import { showMonth } from "@/lib/dates";
 
 // The child at a glance, for a guardian (or the student about themself): what to work on and what
 // is going well, every subject with its teacher and results against the class, attendance day by
@@ -37,7 +38,7 @@ const shiftMonth = (ym, n) => {
   const d = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)) - 1 + n, 1));
   return d.toISOString().slice(0, 7);
 };
-const monthName = (ym) => new Date(`${ym}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const monthName = (ym) => showMonth(ym);
 
 function Tile({ label, value, tone = "text-slate-900", hint }) {
   return (

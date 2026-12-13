@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { DataTable, money } from "./ui";
+import { showDateTime, showMonth } from "@/lib/dates";
 
 // Views of a student's lifelong record, shared by the admin record page and the portal.
 
@@ -11,7 +12,7 @@ const OUTCOME = {
 };
 const KIND = { CHARGE: "Charge", PAYMENT: "Payment", WAIVER: "Waiver", DISCOUNT: "Discount", FINE: "Fine" };
 const SEVERITY = { MILD: "Mild", MODERATE: "Moderate", SEVERE: "Severe" };
-const monthName = (value) => new Date(`${value}-01T00:00:00`).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+const monthName = (value) => showMonth(value, { short: true });
 
 // One series of bars: a single hue, thin bars with a 2px gap and rounded tops on the baseline,
 // a recessive grid, the latest value labelled, and every bar's value on hover. A table of the
@@ -33,8 +34,8 @@ export function BarChart({ title, points, max, unit = "", format = (v) => v, hei
             const y = 8 + plot - (tick / top) * plot;
             return (
               <g key={tick}>
-                <line x1={36} x2={width + 36} y1={y} y2={y} stroke="#e2e8f0" strokeWidth={1} />
-                <text x={30} y={y + 4} textAnchor="end" fontSize={10} fill="#94a3b8">{format(Math.round(tick * 100) / 100)}</text>
+                <line x1={36} x2={width + 36} y1={y} y2={y} stroke="var(--color-slate-200)" strokeWidth={1} />
+                <text x={30} y={y + 4} textAnchor="end" fontSize={10} fill="var(--color-slate-500)">{format(Math.round(tick * 100) / 100)}</text>
               </g>
             );
           })}
@@ -48,8 +49,8 @@ export function BarChart({ title, points, max, unit = "", format = (v) => v, hei
               <g key={point.key} onMouseEnter={() => setHover(index)} onMouseLeave={() => setHover(null)} onFocus={() => setHover(index)} onBlur={() => setHover(null)} tabIndex={0}>
                 <rect x={x - 6} y={8} width={bar + 12} height={plot} fill="transparent" />
                 {point.value !== null && <path d={`M${x},${8 + plot} V${y + 4} Q${x},${y} ${x + 4},${y} H${x + bar - 4} Q${x + bar},${y} ${x + bar},${y + 4} V${8 + plot} Z`} fill={point.faded ? "#93c5fd" : "#2563eb"} opacity={hover === null || hover === index ? 1 : 0.55} />}
-                {last && point.value !== null && <text x={x + bar / 2} y={y - 4} textAnchor="middle" fontSize={11} fontWeight={600} fill="#0f172a">{format(point.value)}</text>}
-                <text x={x + bar / 2} y={height - 4} textAnchor="middle" fontSize={10} fill="#64748b">{point.short}</text>
+                {last && point.value !== null && <text x={x + bar / 2} y={y - 4} textAnchor="middle" fontSize={11} fontWeight={600} fill="var(--color-slate-900)">{format(point.value)}</text>}
+                <text x={x + bar / 2} y={height - 4} textAnchor="middle" fontSize={10} fill="var(--color-slate-600)">{point.short}</text>
               </g>
             );
           })}
@@ -272,7 +273,7 @@ export function HealthView({ health, children }) {
         <div><p className="text-xs text-slate-500">Doctor</p><p>{p.doctor || "—"}</p></div>
         <div><p className="text-xs text-slate-500">Notes from admission</p><p>{[health.medicalNotes, health.specialNeeds].filter(Boolean).join(" · ") || "—"}</p></div>
       </div>
-      {p.updatedAt && <p className="text-xs text-slate-500">Updated {new Date(p.updatedAt).toLocaleString("en-GB")} by {p.updatedBy}{p.institution ? ` at ${p.institution}` : ""}.</p>}
+      {p.updatedAt && <p className="text-xs text-slate-500">Updated {showDateTime(p.updatedAt)} by {p.updatedBy}{p.institution ? ` at ${p.institution}` : ""}.</p>}
       {children}
     </section>
   );

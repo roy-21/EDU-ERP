@@ -17,7 +17,7 @@ function Transcript({ data }) {
     try {
       printPage({
         title: `Transcript ${student.studentNo}`,
-        body: `<h1 class="center">${escapeHtml(student.institution)}</h1><p class="center">Academic transcript</p>
+        body: `<h1 class="center">Academic transcript</h1>
           ${facts.map(([name, value]) => `<p><b>${escapeHtml(name)}:</b> ${escapeHtml(value)}</p>`).join("")}
           ${transcript.terms.map((term) => `<h2>${escapeHtml(`${term.session}, ${term.term}`)}</h2>${tableHtml(["Course", "Title", "Credits", "Grade", "Point", "Note"], term.courses.map((course) => [course.courseCode, course.courseTitle, course.credits, course.letter, course.gradePoint.toFixed(2), course.resit ? (course.resit.kind === "RETAKE" ? "Retake" : "Improvement") : ""]))}<p>GPA ${escapeHtml(term.gpa?.toFixed(2))}, ${term.credits} credits</p>`).join("")}
           <h2>CGPA ${escapeHtml(transcript.cgpa?.toFixed(2) ?? "—")} out of ${escapeHtml(transcript.scale)}, ${transcript.totalCredits} credits</h2>

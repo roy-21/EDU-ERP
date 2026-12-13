@@ -6,6 +6,7 @@ import { scholarshipApi } from "@/lib/scholarshipApi";
 import { useMe } from "@/lib/useMe";
 import { RuleList, ScholarshipBadge, scholarshipCrumbs } from "@/components/erp/ScholarshipParts";
 import { DataTable, ErrorBanner, NoAccess, SystemShell, filterClass, linkButton, money, useData } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 export default function ScholarshipApplicationsPage() {
   const { can, isReady } = useMe();
@@ -27,7 +28,7 @@ export default function ScholarshipApplicationsPage() {
         <DataTable columns={["Application", "Student", "Family income", "Rules when applying", "State", "Actions"]} isLoading={isLoading} hasRows={(data || []).length > 0} emptyMessage="No application here." minWidth="min-w-[900px]">
           {(data || []).map((item) => (
             <tr key={item.id} className="border-b border-slate-100 align-top">
-              <td className="px-4 py-3"><p className="font-medium text-slate-800">{item.programName}</p><p className="text-xs text-slate-500">{item.referenceNo}, {new Date(item.createdAt).toLocaleDateString()}{item.hasDocument ? ", with a document" : ""}</p></td>
+              <td className="px-4 py-3"><p className="font-medium text-slate-800">{item.programName}</p><p className="text-xs text-slate-500">{item.referenceNo}, {showDate(item.createdAt)}{item.hasDocument ? ", with a document" : ""}</p></td>
               <td className="px-4 py-3 text-slate-700">{item.studentName}<span className="block text-xs text-slate-500">{item.studentNo}</span></td>
               <td className="px-4 py-3 text-slate-700">{item.income === null ? "-" : money(item.income)}</td>
               <td className="px-4 py-3">{item.rules.length ? <RuleList rules={item.rules} /> : <span className="text-xs text-slate-500">A free request, without rules</span>}</td>

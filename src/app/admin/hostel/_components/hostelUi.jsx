@@ -3,6 +3,7 @@
 import { useWords } from "@/lib/words";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { showDateTime, showMonth } from "@/lib/dates";
 
 export const inputClass =
   "w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 disabled:bg-slate-100";
@@ -77,23 +78,12 @@ export const friendlyError = (err) => {
   return message;
 };
 
-export const formatDateTime = (value) =>
-  value
-    ? new Date(value).toLocaleString("en-GB", {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })
-    : "—";
+export const formatDateTime = (value) => showDateTime(value);
 
 export const money = (value) =>
   `৳${Number(value || 0).toLocaleString("en-BD", { maximumFractionDigits: 2 })}`;
 
-export const formatMonth = (value) =>
-  new Date(`${value.slice(0, 10)}T00:00:00Z`).toLocaleDateString("en-GB", {
-    month: "short",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+export const formatMonth = (value) => showMonth(value, { short: true });
 
 // `load` must be stable: defined at module level or wrapped in useCallback.
 export function useHostelData(load) {

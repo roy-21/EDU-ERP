@@ -5,6 +5,7 @@ import { lib, openBlob } from "@/lib/libraryApi";
 import { useMe } from "@/lib/useMe";
 import QuickForm, { label } from "@/components/erp/QuickForm";
 import { DataTable, ErrorBanner, Field, NoAccess, SystemShell, filterClass, friendlyError, inputClass, linkButton, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
+import { showDateTime } from "@/lib/dates";
 
 const PAY_STYLE = { Completed: "bg-green-100 text-green-800", Initiated: "bg-amber-100 text-amber-900", Review: "bg-red-100 text-red-800" };
 
@@ -24,7 +25,7 @@ function OnlinePayments({ canCheck, onError }) {
         <DataTable columns={["When", "Reader", "Fines", "Amount", "Status", "Receipt / bKash", ""]} isLoading={isLoading} hasRows={rows.length > 0} emptyMessage="No online payments yet.">
           {rows.map((payment) => (
             <tr key={payment.id} className="border-b border-slate-100">
-              <td className="px-4 py-3">{new Date(payment.createdAt).toLocaleString("en-GB")}</td>
+              <td className="px-4 py-3">{showDateTime(payment.createdAt)}</td>
               <td className="px-4 py-3">{payment.borrowerName}<span className="block text-xs text-slate-500">{label(payment.borrowerType)} · {payment.borrowerNo}</span></td>
               <td className="px-4 py-3">{payment.loans}</td>
               <td className="px-4 py-3 font-medium">{money(payment.amount)}</td>

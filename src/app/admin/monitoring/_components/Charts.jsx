@@ -1,18 +1,19 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { showDate, showDateTime, showTime } from "@/lib/dates";
 
 // Small time charts of one measure each, so none needs a second axis or a legend. The pointer (or the
 // arrow keys) picks the nearest reading; the table under each chart holds every value.
-const INK = { text: "#666666", strong: "#191919", grid: "#e7e7e7", base: "#c2c2c2" };
+const INK = { text: "var(--color-slate-600)", strong: "var(--color-slate-900)", grid: "var(--color-slate-200)", base: "var(--color-slate-300)" };
 const HEIGHT = 170;
 const PAD = { top: 14, right: 12, bottom: 22, left: 44 };
 export const BLUE = "#257de0";
 export const RED = "#dc3c3d";
 
-const when = (at, options) => new Date(at).toLocaleString("en-GB", { timeZone: "Asia/Dhaka", ...options });
-const tickLabel = (at, hours) => (hours <= 24 ? when(at, { hour: "2-digit", minute: "2-digit" }) : when(at, { day: "numeric", month: "short" }));
-const fullLabel = (at, byDay) => when(at, byDay ? { day: "numeric", month: "short", year: "numeric" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const moment = (at) => new Date(at).toISOString();
+const tickLabel = (at, hours) => (hours <= 24 ? showTime(at) : showDate(moment(at), { noYear: true }));
+const fullLabel = (at, byDay) => (byDay ? showDate(moment(at)) : showDateTime(at, { noYear: true }));
 
 // The smallest 1, 2 or 5 times a power of ten that holds the highest value.
 const niceTop = (highest) => {
@@ -118,7 +119,7 @@ export function TimeChart({ title, note, points, from, to, hours, max, unit = ""
                 ? <circle key={line[0].at} cx={x(line[0].at)} cy={y(line[0].value)} r="2" fill={color} />
                 : <polyline key={line[0].at} points={line.map((p) => `${x(p.at)},${y(p.value)}`).join(" ")} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
             )}
-            {!bar && (chosen || last) && <circle cx={x((chosen || last).at)} cy={y((chosen || last).value)} r="4" fill={color} stroke="#ffffff" strokeWidth="2" />}
+            {!bar && (chosen || last) && <circle cx={x((chosen || last).at)} cy={y((chosen || last).value)} r="4" fill={color} stroke="var(--color-white)" strokeWidth="2" />}
           </svg>
         )}
         {!known.length && <p className="absolute inset-0 flex items-center justify-center px-4 text-center text-sm text-slate-500">{empty}</p>}

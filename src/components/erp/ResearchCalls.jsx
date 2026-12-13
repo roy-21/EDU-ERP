@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { mailLink, research, showPhone, whatsappLink } from "@/lib/researchApi";
 import { Comment, CommentForm, callCommentOps, when } from "./ResearchComments";
 import { Field, FormModal, friendlyError, inputClass, useData } from "./ui";
+import { showDate } from "@/lib/dates";
 
 // Calls for collaborators: "I am researching this; who wants to work with me?" A poster describes the
 // topic and who they need and may show an email and a WhatsApp number. Readers comment, say they want
@@ -13,7 +14,7 @@ import { Field, FormModal, friendlyError, inputClass, useData } from "./ui";
 const btn = "rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 const primary = "rounded-lg bg-blue-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50";
 const danger = "text-sm font-medium text-red-600 hover:text-red-800";
-const day = (value) => (value ? new Date(`${value}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
+const day = (value) => (value ? showDate(value) : "");
 const STATUS = {
   OPEN: ["Open", "bg-green-100 text-green-800"],
   CLOSED: ["Closed", "bg-slate-200 text-slate-700"],

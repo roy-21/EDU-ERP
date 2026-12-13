@@ -3,6 +3,8 @@
 import React, { useState, useSyncExternalStore } from "react";
 import { authService } from "@/lib/auth";
 import NotificationBell from "@/components/NotificationBell";
+import LookChoices from "@/components/LookChoices";
+import { useBrand } from "@/components/Brand";
 
 // The signed-in user is read on the client only (it lives in localStorage), so the server render matches.
 const subscribeStorage = (onChange) => {
@@ -14,6 +16,7 @@ export default function Navbar({ onMenuClick }) {
   const storedUser = useSyncExternalStore(subscribeStorage, () => localStorage.getItem("erp_user"), () => null);
   const user = storedUser ? authService.getCurrentUser() : null;
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const { institution } = useBrand();
 
   const handleLogout = () => {
     authService.logout();
@@ -51,7 +54,7 @@ export default function Navbar({ onMenuClick }) {
               {user?.role || "ADMIN"}
             </span>
           </div>
-          <p className="text-xs text-slate-400">Centralized Education Resource and Information Management System</p>
+          <p className="text-xs text-slate-500">Centralized Education Resource and Information Management System</p>
         </div>
       </div>
 
@@ -115,9 +118,11 @@ export default function Navbar({ onMenuClick }) {
                   <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-emerald-100 text-emerald-800">
                     Role: {user?.role || "ADMIN"}
                   </span>
-                  <span className="text-[10px] text-slate-400">RLS: inst-001</span>
+                  {institution && <span className="truncate text-[10px] text-slate-500">{institution}</span>}
                 </div>
               </div>
+
+              <div className="border-b border-slate-100 px-4 py-3"><LookChoices /></div>
 
               <div className="py-1 text-xs">
                 <a

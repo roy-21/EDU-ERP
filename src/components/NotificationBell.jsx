@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { notificationsApi } from "@/lib/chatApi";
 import { useRealtime } from "@/lib/realtime";
+import { showDateTime } from "@/lib/dates";
 
 const KIND_STYLE = {
   ABSENT: "bg-red-100 text-red-700",
@@ -18,7 +19,7 @@ const KIND_STYLE = {
   WORKFLOW: "bg-blue-100 text-blue-700",
 };
 const KIND_LABEL = { ABSENT: "Absent", CALLBACK: "Call back", ABSENT_CORRECTED: "Correction", CHAT: "Message", COMPLAINT: "Complaint", PAYMENT: "Payment", SCHOOL_MESSAGE: "School", MEETING: "Meeting", SYSTEM: "System", APPLICATION: "Request", WORKFLOW: "Workflow" };
-const when = (iso) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+const when = (iso) => (iso ? showDateTime(iso, { noYear: true }) : "");
 
 // The bell: unread count, the latest notices, and a pop-up when one arrives live.
 // emailSettings shows the guardian's "email me when my child is absent" switch.

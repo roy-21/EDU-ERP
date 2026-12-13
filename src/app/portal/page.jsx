@@ -27,6 +27,7 @@ import FeesSection from "./FeesSection";
 import ComplaintsSection from "./ComplaintsSection";
 import SchoolSection from "./SchoolSection";
 import NotificationBell from "@/components/NotificationBell";
+import { BrandMark, SupportLine, useBrand } from "@/components/Brand";
 import { DataTable, ErrorBanner, StatusBadge, formatDateTime, friendlyError, money, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 
 // A guardian with no linked student gets 404s for bills and meals; that is shown as a message.
@@ -136,6 +137,7 @@ function ChildPicker({ me, onPick }) {
 
 export default function StudentPortal() {
   const [allowed, setAllowed] = useState(null);
+  const brand = useBrand();
   const [link] = useState(linkParams);
   const [student, setStudentState] = useState(() => linkParams().student || rememberedChild());
   const setStudent = (id) => {
@@ -227,7 +229,9 @@ export default function StudentPortal() {
     <div className="min-h-screen bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4">
+          <BrandMark size="h-11 w-11" />
           <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-slate-700">{brand.institution || brand.name}</p>
             <p className="text-xs uppercase tracking-wide text-slate-500">{me?.isGuardian ? "Guardian Portal" : me?.tenantKind === "ACCOMMODATION" ? "Resident Portal" : "Student Portal"}</p>
             <h1 className="text-lg font-bold text-slate-800">{!me ? "Loading..." : me.isGuardian ? me.fullName : `${me.fullName} (${me.studentId})`}</h1>
             {me?.isGuardian && me.wards.length > 0 && (
@@ -241,7 +245,7 @@ export default function StudentPortal() {
           </div>
           <div className="flex items-center gap-2">
             {me && <NotificationBell emailSettings={Boolean(me.isGuardian)} />}
-            <Link href="/portal/security" className={secondaryButton}>Messages and Security</Link>
+            <Link href="/portal/security" className={secondaryButton}>Settings and Security</Link>
             <button onClick={() => { rememberChild(""); authService.logout(); }} className={secondaryButton}>Sign Out</button>
           </div>
         </div>
@@ -420,6 +424,7 @@ export default function StudentPortal() {
         </section>
         </>
         )}
+        <SupportLine className="pb-4 text-center text-sm text-slate-600" />
       </main>
     </div>
   );

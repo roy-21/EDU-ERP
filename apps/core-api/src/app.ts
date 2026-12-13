@@ -23,7 +23,7 @@ import { rememberRoutes } from "./modules/integrations/routes-list";
 import { securityRouter } from "./modules/security/security.controller";
 import { healthRouter } from "./modules/health/health.controller";
 import { authRouter } from "./modules/auth/auth.controller";
-import { settingsRouter } from "./modules/settings/settings.controller";
+import { settingsPublicRouter, settingsRouter } from "./modules/settings/settings.controller";
 import { institutionRouter } from "./modules/institution/institution.controller";
 import { academicsRouter } from "./modules/academics/academics.controller";
 import { scheduleRouter } from "./modules/schedule/schedule.controller";
@@ -94,6 +94,7 @@ export function createApp(): Application {
   apiRouter.use(transportPublicRouter);
   apiRouter.use(hrPublicRouter);
   apiRouter.use(reportsPublicRouter);
+  apiRouter.use(settingsPublicRouter);
 
   // Protected Routes
   apiRouter.use(authMiddleware);

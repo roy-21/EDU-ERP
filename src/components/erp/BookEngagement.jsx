@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { friendlyError } from "./ui";
+import { showDate, showTime } from "@/lib/dates";
 
 // What readers do around a title, for its details page: who holds it and who may read it, live
 // counts (reading now, times read, readers, saves), the star rating, reviews, the reader's own
@@ -18,7 +19,7 @@ const VISIBILITY = {
 };
 
 const sessionId = () => (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random().toString(36).slice(2, 10)}`);
-const when = (iso) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
+const when = (iso) => (iso ? showDate(iso) : "");
 
 export function Stars({ value, className = "" }) {
   const shown = Math.round(Number(value) || 0);
@@ -203,7 +204,7 @@ export function BookEngagement({ api, kind, id, readingNow: liveReading = null, 
         <Tile label="Saved by" value={stats.saves} />
         <Tile label="Rating" value={stats.rating.average ?? "—"} hint={`${stats.rating.count} rating${stats.rating.count === 1 ? "" : "s"}`} />
       </div>
-      <p className="text-xs text-slate-500">Updated every 30 seconds{checkedAt ? ` · last ${checkedAt.toLocaleTimeString("en-GB")}` : ""}.</p>
+      <p className="text-xs text-slate-500">Updated every 30 seconds{checkedAt ? ` · last ${showTime(checkedAt, { seconds: true })}` : ""}.</p>
 
       {data.savers && (data.savers.members.length > 0 || data.savers.others.length > 0) && (
         <details className="rounded-lg border border-slate-200 p-3 text-sm">

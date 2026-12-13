@@ -4,11 +4,12 @@ import { useCallback, useState } from "react";
 import { structureApi, teachingApi } from "@/lib/academicsApi";
 import { examinationApi } from "@/lib/examinationApi";
 import { filterClass, inputClass, useData } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 // Parts the examination pages share.
 
 export const examCrumbs = [{ href: "/admin/examination", label: "Examinations" }];
-export const dayLabel = (value) => (value ? new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "—");
+export const dayLabel = (value) => showDate(value, { weekday: true });
 export const todayLocal = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 
 const loadSessions = () => structureApi.list("sessions");

@@ -5,6 +5,7 @@ import { portalApi } from "@/lib/identityServices";
 import { fileToBase64 } from "@/lib/assistantApi";
 import { DataTable, ErrorBanner, friendlyError, primaryButton, secondaryButton, useData } from "@/components/erp/ui";
 import RequestForm from "@/components/workflow/RequestForm";
+import { showDate } from "@/lib/dates";
 
 // Requests in the portal: transcript, certificate, ID card, hostel seat, scholarship and
 // grievance. The student, or a guardian for their ward, applies; the institution's signature
@@ -111,7 +112,7 @@ function OwnRequests({ workflows, requests, onStart, onWithdraw }) {
           {requests.map((item) => (
             <li key={item.id} className="flex flex-wrap items-start justify-between gap-2 py-2">
               <span className="text-slate-700"><span aria-hidden="true">{item.icon}</span> <span className="font-medium text-slate-800">{item.kindLabel}</span>
-                <span className="block text-xs text-slate-500">{item.referenceNo} · {new Date(item.createdAt).toLocaleDateString()}{item.mine ? "" : ` · sent by ${item.appliedBy}`}</span>
+                <span className="block text-xs text-slate-500">{item.referenceNo} · {showDate(item.createdAt)}{item.mine ? "" : ` · sent by ${item.appliedBy}`}</span>
                 {item.decisionNote && <span className="block text-xs text-slate-500">{item.decidedBy}: {item.decisionNote}</span>}
               </span>
               <span className="text-right">
@@ -164,7 +165,7 @@ export default function RequestsSection({ student, me }) {
           <tr key={request.id} className="border-b border-slate-100 align-top">
             <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-800">{request.application?.referenceNo || "—"}</td>
             <td className="px-4 py-3 text-slate-700"><span aria-hidden="true">{request.icon}</span> {request.title}
-              <span className="block text-xs text-slate-500">{request.kindLabel} · {new Date(request.createdAt).toLocaleDateString()}</span>
+              <span className="block text-xs text-slate-500">{request.kindLabel} · {showDate(request.createdAt)}</span>
               {request.appliedByRole === "GUARDIAN" && <span className="block text-xs text-slate-400">Applied by {request.appliedBy} (guardian)</span>}</td>
             <td className="px-4 py-3">
               <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS[request.status] || STATUS.CANCELLED}`}>{request.statusLabel}</span>

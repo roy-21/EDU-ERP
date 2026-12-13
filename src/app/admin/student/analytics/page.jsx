@@ -9,9 +9,10 @@ import ColumnChart from "@/components/erp/ColumnChart";
 import { dayLabel } from "@/components/erp/ExamParts";
 import { DataTable, ErrorBanner, NoAccess, StatGrid, SystemShell, filterClass, linkButton, useData } from "@/components/erp/ui";
 import OneStudent from "./OneStudent";
+import { showDate } from "@/lib/dates";
 
 const RISK = { HIGH: ["▲ High", "text-red-700"], MEDIUM: ["● Medium", "text-amber-800"], LOW: ["✓ Low", "text-emerald-800"], NOT_ENOUGH_DATA: ["Not enough data", "text-slate-500"] };
-const weekLabel = (value) => new Date(`${value}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const weekLabel = (value) => showDate(value, { noYear: true });
 const SORTS = {
   no: ["Student ID", (a, b) => a.studentNo.localeCompare(b.studentNo)],
   cgpa: ["Lowest CGPA first", (a, b) => (a.cgpa ?? 99) - (b.cgpa ?? 99)],

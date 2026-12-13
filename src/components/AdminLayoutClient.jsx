@@ -74,7 +74,7 @@ export default function AdminLayoutClient({ children, searchQuery }) {
   // If checking authentication status or unauthenticated on an admin route
   if (checkingAuth || !isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center p-4">
+      <div className="keep-colours min-h-screen bg-[var(--side)] flex flex-col items-center justify-center p-4">
         <div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mb-4"></div>
         <p className="text-white text-sm font-semibold tracking-wide">
           Verifying Institutional Session...

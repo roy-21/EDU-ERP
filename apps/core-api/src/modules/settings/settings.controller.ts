@@ -12,10 +12,20 @@ const fail = (status: number, message: string): never => {
 };
 
 export const settingsRouter = Router();
+export const settingsPublicRouter = Router();
+
+// The address changes with each new picture, so browsers may keep it.
+settingsPublicRouter.get("/public/look/:tenantId/:picture", route(async (req, res) => {
+  const { type, content } = await settingsService.picture(req.params.tenantId, req.params.picture);
+  res.set({ "Content-Type": type, "Cache-Control": "public, max-age=2592000", "X-Content-Type-Options": "nosniff" }).send(content);
+}));
 
 // ---- Settings pages, per institution ----------------------------------------
 
 settingsRouter.get("/settings/overview", requirePermissionKey("settings.read"), route(async (req, res) => send(res, 200, await settingsService.overview(req.institutionId as string))));
+
+// How the screens look for the signed-in person's institution. Everyone may ask.
+settingsRouter.get("/settings/look", route(async (req, res) => send(res, 200, await settingsService.look(req.institutionId as string))));
 
 settingsRouter.get("/settings/:section", route(async (req, res) => {
   const result = await settingsService.get(req.institutionId as string, req.params.section);

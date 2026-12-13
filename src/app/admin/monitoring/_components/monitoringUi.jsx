@@ -113,14 +113,14 @@ export function State({ tone, children }) {
 // How full something is. The word beside the number says it too, so colour is not alone.
 export function Meter({ label, percent, high = 90, warn = 75, note }) {
   const known = percent !== null && percent !== undefined;
-  const [word, fill, track] = !known ? ["Not known", "#c2c2c2", "#f1f1f1"] : percent >= high ? ["Very high", "#dc3c3d", "#fbdede"] : percent >= warn ? ["High", "#fbb315", "#fdefcf"] : ["Normal", "#257de0", "#dcebfd"];
+  const [word, fill] = !known ? ["Not known", "#c2c2c2"] : percent >= high ? ["Very high", "#dc3c3d"] : percent >= warn ? ["High", "#fbb315"] : ["Normal", "#257de0"];
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2 text-sm">
         <span className="font-medium text-slate-700">{label}</span>
         <span className="text-slate-600"><strong className="text-slate-900">{known ? `${percent}%` : "—"}</strong> {word}</span>
       </div>
-      <div className="mt-2 h-2 overflow-hidden rounded-full" style={{ background: track }} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? percent : undefined}>
+      <div className="mt-2 h-2 overflow-hidden rounded-full" style={{ background: `color-mix(in srgb, ${fill} 22%, transparent)` }} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={known ? percent : undefined}>
         <div className="h-full rounded-full" style={{ width: `${Math.min(100, known ? percent : 0)}%`, background: fill }} />
       </div>
       {note && <p className="mt-1 text-xs text-slate-500">{note}</p>}

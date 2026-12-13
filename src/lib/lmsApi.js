@@ -1,4 +1,5 @@
 import api from "./api";
+import { showDateTime } from "./dates";
 
 const qs = (params) => {
   const search = new URLSearchParams(Object.entries(params || {}).filter(([, value]) => value !== undefined && value !== null && value !== ""));
@@ -91,7 +92,7 @@ export const readFile = (file) =>
   });
 
 export const dhakaTime = (iso) =>
-  iso ? new Date(iso).toLocaleString("en-GB", { timeZone: "Asia/Dhaka", dateStyle: "medium", timeStyle: "short" }) : "—";
+  showDateTime(iso);
 
 // "2026-12-02T15:30" in Dhaka time, for <input type="datetime-local">, and back.
 export const toLocalInput = (iso) => {

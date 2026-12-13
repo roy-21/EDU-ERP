@@ -8,6 +8,7 @@ import ReaderBoard from "@/components/erp/ReaderBoard";
 import { DigitalItemForm, DigitalList, LibraryCard, ScanBox } from "@/components/erp/LibraryViews";
 import PlatformLibrary, { TitleDetails } from "@/components/erp/PlatformLibrary";
 import { ErrorBanner, friendlyError, money, useData } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 // Module 9 in the portal. A student: books they have (renew online), reservations, the catalogue
 // with "reserve", self-checkout by scanning a book's QR label, e-books, the repository and their
@@ -41,7 +42,7 @@ function MyBooks({ data, readOnly, act, setError }) {
       {data.ebooks.length > 0 && (
         <div>
           <h3 className="text-sm font-semibold text-slate-700">E-books I have</h3>
-          <ul className="mt-1 text-sm">{data.ebooks.map((e) => <li key={e.itemId}>{e.title} — until {new Date(e.expiresAt).toLocaleDateString("en-GB")}</li>)}</ul>
+          <ul className="mt-1 text-sm">{data.ebooks.map((e) => <li key={e.itemId}>{e.title} — until {showDate(e.expiresAt)}</li>)}</ul>
         </div>
       )}
     </div>

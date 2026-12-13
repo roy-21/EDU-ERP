@@ -17,8 +17,8 @@ const whatChanges = (item) => [item.toDesignation !== item.fromDesignation && `P
 
 const printOrder = (item) => printPage({
   title: `Order, ${item.fullName}`,
-  style: "body{font-size:12pt;line-height:1.7}.head{text-align:center;margin-bottom:12mm}.head h1{font-size:18pt;margin:0}.sign{margin-top:30mm;text-align:right}",
-  body: `<div class="head"><h1>${escapeHtml(item.institution)}</h1><p>Office order</p></div><p>Date: ${escapeHtml(todayLocal())}</p><p>To<br><b>${escapeHtml(item.fullName)}</b> (${escapeHtml(item.employeeNo)})<br>${escapeHtml(item.fromDesignation)}${item.fromDepartment ? `, ${escapeHtml(item.fromDepartment)}` : ""}</p><p><b>Subject: ${escapeHtml(CHANGE[item.kind])} from ${escapeHtml(item.effectiveOn)}</b></p><p>The authority has approved the following change in your service, which takes effect on ${escapeHtml(item.effectiveOn)}.</p><ul>${whatChanges(item).map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul><p>The other terms of your service stay the same.</p><p class="sign">____________________<br>Authorised signature</p>`,
+  style: "body{font-size:12pt;line-height:1.7}h1{font-size:16pt;margin-bottom:8mm}.sign{margin-top:30mm;text-align:right}",
+  body: `<h1 class="center">Office order</h1><p>Date: ${escapeHtml(todayLocal())}</p><p>To<br><b>${escapeHtml(item.fullName)}</b> (${escapeHtml(item.employeeNo)})<br>${escapeHtml(item.fromDesignation)}${item.fromDepartment ? `, ${escapeHtml(item.fromDepartment)}` : ""}</p><p><b>Subject: ${escapeHtml(CHANGE[item.kind])} from ${escapeHtml(item.effectiveOn)}</b></p><p>The authority has approved the following change in your service, which takes effect on ${escapeHtml(item.effectiveOn)}.</p><ul>${whatChanges(item).map((line) => `<li>${escapeHtml(line)}</li>`).join("")}</ul><p>The other terms of your service stay the same.</p><p class="sign">____________________<br>Authorised signature</p>`,
 });
 
 function ProposeForm({ person, onClose, onSaved }) {

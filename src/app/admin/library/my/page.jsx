@@ -7,6 +7,7 @@ import { useMe } from "@/lib/useMe";
 import { LibraryCard } from "@/components/erp/LibraryViews";
 import ReaderBoard from "@/components/erp/ReaderBoard";
 import { ErrorBanner, NoAccess, SystemShell, filterClass, friendlyError, linkButton, useData } from "@/components/erp/ui";
+import { showDate } from "@/lib/dates";
 
 // A teacher's own library: books they have, reservations, licensed e-books, their card,
 // suggestions, and the catalogue to reserve from.
@@ -97,7 +98,7 @@ export default function MyLibraryPage() {
         <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-4">
           <h2 className="font-bold text-slate-800">E-books I have borrowed</h2>
           {data.ebooks.length === 0 && <p className="text-sm text-slate-500">None. Browse the <Link href="/admin/library/ebooks" className={linkButton}>e-books</Link>.</p>}
-          <ul className="text-sm">{data.ebooks.map((e) => <li key={e.itemId}>{e.title} — until {new Date(e.expiresAt).toLocaleDateString("en-GB")}</li>)}</ul>
+          <ul className="text-sm">{data.ebooks.map((e) => <li key={e.itemId}>{e.title} — until {showDate(e.expiresAt)}</li>)}</ul>
         </section>
       )}
     </SystemShell>

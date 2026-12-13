@@ -36,7 +36,7 @@ function Choose({ token, account, onDone }) {
   };
   return (
     <form onSubmit={save} className="mt-3 space-y-4">
-      <p className="break-words text-sm text-slate-300">For <strong className="text-white">{account.username}</strong> at {account.institutionName}.</p>
+      <p className="break-words text-sm text-slate-300"><strong className="text-white">{account.username}</strong> · {account.institutionName}</p>
       <AuthError message={error} />
       <input type="text" name="username" value={account.username} readOnly autoComplete="username" hidden />
       <AuthInput label="New password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} maxLength={128} />

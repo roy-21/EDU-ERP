@@ -1,18 +1,25 @@
-// The dark frame of the pages one sees before signing in.
+"use client";
+
+import { BrandMark, SupportLine, useBrand } from "./Brand";
+
+// The dark frame of the pages one sees before signing in. On a device used before, it is the institution's own.
 export default function AuthFrame({ children }) {
+  const { name, tagline } = useBrand();
   return (
-    <div className="min-h-screen bg-slate-900 flex flex-col justify-center py-12 sm:px-6 lg:px-8 relative overflow-hidden">
+    <div className="keep-colours min-h-screen bg-[var(--side)] flex flex-col justify-center py-12 sm:px-6 lg:px-8 relative overflow-hidden">
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-10 right-10 w-80 h-80 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
         <div className="flex justify-center mb-3">
-          <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white text-2xl font-black shadow-lg shadow-blue-500/30">E</div>
+          <BrandMark size="h-14 w-14" onDark />
         </div>
-        <p className="text-center text-2xl font-extrabold text-white tracking-tight">CERIMS</p>
-        <p className="mt-1 text-center text-xs text-slate-400">Centralized Education Resource and Information Management System</p>
+        <p className="text-center text-2xl font-extrabold text-white tracking-tight">{name}</p>
+        {tagline && <p className="mt-1 text-center text-sm text-slate-200">{tagline}</p>}
+        <p className="mt-1 text-center text-xs text-slate-300">Centralized Education Resource and Information Management System</p>
       </div>
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md relative z-10 px-4 sm:px-0">
         <div className="bg-slate-800/80 backdrop-blur-xl py-8 px-6 shadow-2xl rounded-2xl border border-slate-700/80 sm:px-10">{children}</div>
+        <SupportLine className="mt-4 text-center text-sm text-slate-300" />
       </div>
     </div>
   );

@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { showMonth } from "@/lib/dates";
+import { printSlip } from "@/lib/paper";
 import { hrApi } from "@/lib/operationsApi";
 import { useMe } from "@/lib/useMe";
 import { label } from "@/components/erp/QuickForm";
@@ -8,19 +10,12 @@ import { DataTable, ErrorBanner, NoAccess, SystemShell, ViewModal, dangerButton,
 
 const STATUS_STYLES = { DRAFT: "bg-amber-100 text-amber-700", APPROVED: "bg-blue-100 text-blue-700", PAID: "bg-green-100 text-green-700" };
 const thisMonth = () => new Date().toISOString().slice(0, 7);
-const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 function printPayslip(slip, month) {
-  const win = window.open("", "_blank", "width=640,height=720");
-  if (!win) return;
-  const rows = [["Month", month], ["Employee", `${slip.fullName} (${slip.employeeNo})`], ["Designation", slip.designation || "—"], ["Bank account", slip.bankAccount || "—"],
+  const rows = [["Month", showMonth(month)], ["Employee", `${slip.fullName} (${slip.employeeNo})`], ["Designation", slip.designation || "—"], ["Bank account", slip.bankAccount || "—"],
     ["Basic", money(slip.basic)], ["Allowances", money(slip.allowances)], ["Deductions", `− ${money(slip.deductions)}`],
     ["Unpaid leave", `${slip.unpaidLeaveDays} days · − ${money(slip.leaveDeduction)}`], ...(slip.absentDays ? [["Absent", `${slip.absentDays} days · − ${money(slip.absenceDeduction)}`]] : []), ["Net pay", money(slip.netPay)]];
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Payslip ${escape(month)}</title>
-    <style>body{font-family:Arial,sans-serif;padding:32px;color:#0f172a}td{padding:8px 4px;border-bottom:1px solid #e2e8f0}td:first-child{color:#64748b;width:40%}tr:last-child td{font-weight:bold}</style></head>
-    <body><h1 style="font-size:20px">Payslip</h1><table>${rows.map(([k, v]) => `<tr><td>${escape(k)}</td><td>${escape(v)}</td></tr>`).join("")}</table>
-    <script>window.onload=()=>window.print()</script></body></html>`);
-  win.document.close();
+  printSlip({ title: "Payslip", name: `Payslip ${showMonth(month)}`, rows });
 }
 
 function RunView({ runId, can, onClose, onChanged }) {
